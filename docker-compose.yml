@@ -1,0 +1,38 @@
+# Spark standalone cluster (1 master + 8 one-core workers) and the web service.
+x-spark: &spark
+  build: .
+  image: spark-data-service:latest
+  restart: unless-stopped
+  volumes:
+    - data:/data
+
+services:
+  spark-master:
+    <<: *spark
+    hostname: spark-master
+    command: /opt/spark/bin/spark-class org.apache.spark.deploy.master.Master --host spark-master --port 7077 --webui-port 8080
+    ports:
+      - "8080:8080"          # Spark master UI (optional to open in the firewall)
+
+  spark-worker:
+    <<: *spark
+    command: /opt/spark/bin/spark-class org.apache.spark.deploy.worker.Worker --cores 1 --memory ${WORKER_MEMORY:-1536m} spark://spark-master:7077
+    depends_on: [spark-master]
+    deploy:
+      replicas: 8
+
+  web:
+    <<: *spark
+    hostname: web
+    command: gunicorn --workers 1 --threads 8 --timeout 600 --bind 0.0.0.0:5000 app:app
+    depends_on: [spark-master, spark-worker]
+    ports:
+      - "${WEB_PORT:-80}:5000"
+    env_file: .env
+    environment:
+      SPARK_MASTER: spark://spark-master:7077
+      SPARK_MASTER_UI: http://spark-master:8080
+      SPARK_DRIVER_HOST: web
+
+volumes:
+  data:

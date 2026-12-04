@@ -1,0 +1,14 @@
+{% extends "base.html" %}{% block title %}Performance{% endblock %}
+{% block content %}
+<h3>Performance evaluation & scalability</h3>
+<div class="alert alert-light border small">To start a benchmark, open a completed analysis job and press <b>Run benchmark</b>. The same job runs on 1, 2, 4 and 8 workers, 3 times each.
+Speedup = T<sub>1</sub> / T<sub>n</sub>, Efficiency = Speedup / n, where T is the average Spark processing time.</div>
+{% for b, s in benches %}
+<div class="card mb-3"><div class="card-body">
+  <div class="d-flex justify-content-between"><h5><a href="{{ url_for('performance_detail', bid=b.id) }}">{{ b.label }}</a></h5>
+  <span class="text-muted small">{{ s.done }}/{{ s.total }} runs finished{% if s.failed %}, {{ s.failed }} failed{% endif %} · {{ b.created|dt }}</span></div>
+  <table class="table table-sm mb-0"><thead><tr><th>Cluster size</th><th class="text-end">Avg time (s)</th><th class="text-end">Speedup</th><th class="text-end">Efficiency</th></tr></thead><tbody>
+  {% for r in s.rows %}<tr><td>{{ r.n }} machine{{ 's' if r.n > 1 }}</td><td class="text-end">{{ r.avg|num }}</td><td class="text-end">{{ r.speedup|num }}</td><td class="text-end">{{ r.efficiency|num }}</td></tr>{% endfor %}
+  </tbody></table></div></div>
+{% else %}<div class="text-muted">No benchmarks yet.</div>{% endfor %}
+{% endblock %}

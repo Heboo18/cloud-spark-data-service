@@ -1,0 +1,13 @@
+{% extends "base.html" %}{% from "_macros.html" import job_table with context %}{% block title %}Jobs{% endblock %}
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-3">
+  <h3 class="mb-0">Job monitoring & history</h3>
+  <div class="btn-group">
+    <a class="btn btn-sm btn-outline-dark {{ 'active' if not status }}" href="{{ url_for('jobs') }}">All</a>
+    {% for s in statuses %}<a class="btn btn-sm btn-outline-dark {{ 'active' if status == s }}" href="{{ url_for('jobs', status=s) }}">{{ s }}</a>{% endfor %}
+  </div>
+</div>
+<div class="small text-muted mb-2">Jobs run one at a time so that measurements are not disturbed. This page refreshes every 5 seconds.</div>
+<div class="card"><div class="card-body">{{ job_table(jobs) }}</div></div>
+{% endblock %}
+{% block scripts %}<script>setTimeout(() => location.reload(), 5000);</script>{% endblock %}

@@ -1,0 +1,48 @@
+{% extends "base.html" %}{% from "_macros.html" import status_badge, result_view with context %}{% block title %}Job {{ j.id }}{% endblock %}
+{% block content %}
+<div class="d-flex justify-content-between align-items-start mb-3">
+  <div><h3 class="mb-0">{{ TASK_INFO[j.type][0] }} {{ status_badge(j.status) }}</h3>
+    <div class="text-muted small">Job <code>{{ j.id }}</code> on <a href="{{ url_for('dataset', ds_id=j.dataset_id) }}">{{ j.dataset_name }}</a> · {{ j.cluster_size }} worker{{ 's' if j.cluster_size > 1 }}
+    {% if bench %} · part of benchmark <a href="{{ url_for('performance_detail', bid=bench.id) }}">{{ bench.label }}</a> (repeat {{ j.repeat }}){% endif %}</div></div>
+  {% if j.status in ['Completed', 'Failed'] %}
+  <form method="post" action="{{ url_for('job_rerun', job_id=j.id) }}" class="d-flex gap-2">
+    <select name="cluster_size" class="form-select form-select-sm">{% for n in sizes %}<option value="{{ n }}" {{ 'selected' if n == j.cluster_size }}>{{ n }} workers</option>{% endfor %}</select>
+    <button class="btn btn-sm btn-outline-primary text-nowrap"><i class="bi bi-arrow-repeat"></i> Run again</button></form>
+  {% endif %}
+</div>
+<div class="row g-3 mb-4">
+  {% for k, v in [('Submitted', j.created|dt), ('Started', j.started|dt), ('Finished', j.ended|dt), ('Total duration (s)', j.duration|num), ('Spark processing time (s)', j.spark_seconds|num), ('Executors', j.executors if j.executors is not none else '—')] %}
+  <div class="col-md-2 col-6"><div class="card metric h-100"><div class="card-body"><div class="label">{{ k }}</div><div class="value" style="font-size:1rem">{{ v }}</div></div></div></div>
+  {% endfor %}
+</div>
+{% if j.status in ['Scheduled', 'Running'] %}
+  <div class="alert alert-info"><span class="spinner-border spinner-border-sm"></span> The job is {{ j.status|lower }}. This page refreshes automatically.</div>
+{% endif %}
+{% if j.status == 'Failed' %}<div class="alert alert-danger"><b>Error:</b> {{ j.error }}</div>{% endif %}
+
+{% if j.params %}<details class="mb-3"><summary>Parameters</summary><pre class="small bg-white p-2 border rounded">{{ j.params|tojson(indent=2) }}</pre></details>{% endif %}
+
+{% if res and res.status == 'Completed' %}
+  {% if j.type == 'prepare' %}<div class="alert alert-success">New dataset created: <a href="{{ url_for('dataset', ds_id=j.new_dataset_id) }}">open prepared dataset</a></div>{% endif %}
+  {{ result_view(res) }}
+  {% if res.files %}<div class="card mb-4"><div class="card-body"><h6><i class="bi bi-download"></i> Download results</h6>
+    {% for f in res.files %}<a class="btn btn-sm btn-outline-secondary me-2 mb-1" href="{{ url_for('job_file', job_id=j.id, name=f) }}">{{ f }}</a>{% endfor %}
+    <a class="btn btn-sm btn-outline-secondary mb-1" href="{{ url_for('job_file', job_id=j.id, name='result.json') }}">result.json</a></div></div>{% endif %}
+  {% if j.type not in ['prepare'] and not j.bench_id %}
+  <div class="card mb-4 border-primary"><div class="card-body">
+    <h6><i class="bi bi-speedometer2"></i> Performance evaluation</h6>
+    <form method="post" action="{{ url_for('job_benchmark', job_id=j.id) }}" class="row g-2 align-items-end">
+      <div class="col-auto"><label class="form-label small">Cluster sizes</label><div>
+        {% for n in sizes %}<div class="form-check form-check-inline"><input class="form-check-input" type="checkbox" name="sizes" value="{{ n }}" checked {{ 'disabled' if n == 1 }}><label class="form-check-label">{{ n }}</label></div>{% endfor %}</div></div>
+      <div class="col-auto"><label class="form-label small">Repeats per size</label><input name="repeats" class="form-control form-control-sm" value="3" style="width:5rem"></div>
+      <div class="col-auto"><label class="form-label small">Replicate rows ×</label><input name="replicate" class="form-control form-control-sm" value="{{ j.params.replicate or 1 }}" style="width:5rem"></div>
+      <div class="col-auto"><button class="btn btn-sm btn-primary">Run benchmark with these parameters</button></div>
+    </form>
+    <div class="small text-muted mt-2">Runs this exact job (same data, same parameters) on every selected cluster size, several times, then computes speedup and efficiency.</div>
+  </div></div>
+  {% endif %}
+{% endif %}
+{% if log_tail %}<details {{ 'open' if j.status == 'Failed' }}><summary>Execution log (warnings and errors) · <a href="{{ url_for('job_log', job_id=j.id) }}">full log</a></summary><pre class="log mt-2">{{ log_tail }}</pre></details>{% endif %}
+{% if res and res.traceback %}<details><summary>Technical details</summary><pre class="log mt-2">{{ res.traceback }}</pre></details>{% endif %}
+{% endblock %}
+{% block scripts %}{% if j.status in ['Scheduled', 'Running'] %}<script>setTimeout(() => location.reload(), 3000);</script>{% endif %}{% endblock %}

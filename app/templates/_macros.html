@@ -1,0 +1,36 @@
+{% macro status_badge(s) %}<span class="badge badge-{{ s }}">{% if s == 'Running' %}<span class="spinner-border spinner-border-sm me-1" style="width:.7rem;height:.7rem"></span>{% endif %}{{ s }}</span>{% endmacro %}
+
+{% macro job_table(jobs, show_dataset=true) %}
+<div class="table-responsive"><table class="table table-hover table-sm align-middle mb-0">
+  <thead><tr><th>Job</th><th>Task</th>{% if show_dataset %}<th>Dataset</th>{% endif %}<th>Workers</th><th>Status</th><th>Submitted</th><th>Started</th><th>Finished</th><th class="text-end">Duration (s)</th><th class="text-end">Spark time (s)</th></tr></thead>
+  <tbody>
+  {% for j in jobs %}
+    <tr>
+      <td><a href="{{ url_for('job', job_id=j.id) }}"><code>{{ j.id }}</code></a>{% if j.bench_id %} <span class="badge text-bg-light" title="Benchmark run">bench #{{ j.repeat }}</span>{% endif %}</td>
+      <td>{{ TASK_INFO[j.type][0] }}</td>
+      {% if show_dataset %}<td>{{ j.dataset_name }}</td>{% endif %}
+      <td>{{ j.cluster_size }}</td>
+      <td>{{ status_badge(j.status) }}{% if j.error %} <i class="bi bi-exclamation-triangle text-danger" title="{{ j.error }}"></i>{% endif %}</td>
+      <td class="small">{{ j.created|dt }}</td><td class="small">{{ j.started|dt }}</td><td class="small">{{ j.ended|dt }}</td>
+      <td class="text-end">{{ j.duration|num }}</td><td class="text-end">{{ j.spark_seconds|num }}</td>
+    </tr>
+  {% else %}<tr><td colspan="10" class="text-muted text-center py-4">No jobs yet.</td></tr>{% endfor %}
+  </tbody></table></div>
+{% endmacro %}
+
+{% macro result_view(res) %}
+  {% if res.summary %}<p class="lead">{{ res.summary }}</p>{% endif %}
+  {% if res.metrics %}<div class="row g-3 mb-4">
+    {% for k, v in res.metrics.items() %}<div class="col-6 col-md-3 col-xl-2"><div class="card metric h-100"><div class="card-body"><div class="label">{{ k }}</div><div class="value">{{ v|num(4) if v is float else v|num }}</div></div></div></div>{% endfor %}
+  </div>{% endif %}
+  {% if res.charts %}<div class="row g-3 mb-4">
+    {% for c in res.charts %}<div class="col-lg-6"><div class="card h-100"><div class="card-body"><h6>{{ c.title }}</h6><div class="chart-box"><canvas data-spec='{{ c|tojson|forceescape }}'></canvas></div></div></div></div>{% endfor %}
+  </div>{% endif %}
+  {% for t in res.tables or [] %}
+    <div class="card mb-4"><div class="card-body"><h6>{{ t.title }}</h6>
+      <div class="table-wrap"><table class="table table-sm table-striped mb-0">
+        <thead class="table-light" style="position:sticky;top:0"><tr>{% for c in t.columns %}<th>{{ c }}</th>{% endfor %}</tr></thead>
+        <tbody>{% for r in t.rows %}<tr>{% for v in r %}<td>{{ v|num(4) if v is float else (v if v is not none else '—') }}</td>{% endfor %}</tr>{% endfor %}</tbody>
+      </table></div></div></div>
+  {% endfor %}
+{% endmacro %}

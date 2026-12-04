@@ -1,0 +1,25 @@
+{% extends "base.html" %}{% block title %}Datasets{% endblock %}
+{% block content %}
+<h3>Datasets</h3>
+<div class="card mb-4"><div class="card-body">
+  <h6><i class="bi bi-cloud-upload"></i> Upload a dataset</h6>
+  <form method="post" enctype="multipart/form-data" class="row g-2 align-items-end">
+    <div class="col-md-5"><label class="form-label small">File (CSV, JSON, Parquet, TXT, PDF, XLSX or ZIP)</label>
+      <input class="form-control" type="file" name="file" required accept=".csv,.json,.jsonl,.parquet,.txt,.pdf,.xlsx,.xls,.zip"></div>
+    <div class="col-md-4"><label class="form-label small">Display name (optional)</label><input class="form-control" name="name" placeholder="e.g. Covertype"></div>
+    <div class="col-md-3"><button class="btn btn-primary w-100" onclick="this.innerHTML='Uploading…'"><i class="bi bi-upload"></i> Upload</button></div>
+  </form>
+  <div class="small text-muted mt-2">Files are kept in cloud storage, so they remain available after you close the browser.</div>
+</div></div>
+<div class="card"><div class="card-body"><table class="table table-hover align-middle mb-0">
+<thead><tr><th>Name</th><th>Format</th><th>Size</th><th>Columns</th><th>Source</th><th>Uploaded</th><th></th></tr></thead><tbody>
+{% for d in datasets %}
+<tr><td><a href="{{ url_for('dataset', ds_id=d.id) }}"><b>{{ d.name }}</b></a>{% if d.converted_from %} <span class="badge text-bg-light">from {{ d.converted_from }}</span>{% endif %}</td>
+<td>{{ d.format }}</td><td>{{ d.size_bytes|mb }}</td><td>{{ d.columns|length }}</td>
+<td>{% if d.source == 'prepared' %}<span class="badge text-bg-info">prepared</span>{% else %}{{ d.source }}{% endif %}</td>
+<td class="small">{{ d.created|dt }}</td>
+<td class="text-end"><a class="btn btn-sm btn-outline-primary" href="{{ url_for('dataset', ds_id=d.id) }}">Open</a>
+<a class="btn btn-sm btn-outline-secondary" href="{{ url_for('dataset_download', ds_id=d.id) }}"><i class="bi bi-download"></i></a></td></tr>
+{% else %}<tr><td colspan="7" class="text-center text-muted py-4">No datasets yet — upload one above.</td></tr>{% endfor %}
+</tbody></table></div></div>
+{% endblock %}

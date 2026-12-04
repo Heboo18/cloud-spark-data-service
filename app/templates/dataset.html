@@ -1,0 +1,64 @@
+{% extends "base.html" %}{% from "_macros.html" import job_table, result_view with context %}{% block title %}{{ ds.name }}{% endblock %}
+{% block content %}
+<div class="d-flex justify-content-between align-items-start mb-3">
+  <div><h3 class="mb-0">{{ ds.name }}</h3>
+    <div class="text-muted small">{{ ds.format|upper }} · {{ ds.size_bytes|mb }} · {{ ds.columns|length }} columns · uploaded {{ ds.created|dt }}
+    {% if parent %} · prepared from <a href="{{ url_for('dataset', ds_id=parent.id) }}">{{ parent.name }}</a>{% endif %}</div></div>
+  <div class="d-flex gap-2">
+    <a class="btn btn-outline-secondary" href="{{ url_for('dataset_download', ds_id=ds.id) }}"><i class="bi bi-download"></i> Download</a>
+    <a class="btn btn-primary" href="{{ url_for('analyze', dataset=ds.id) }}"><i class="bi bi-play-fill"></i> Analyze</a>
+    <form method="post" action="{{ url_for('dataset_delete', ds_id=ds.id) }}" onsubmit="return confirm('Delete this dataset?')"><button class="btn btn-outline-danger"><i class="bi bi-trash"></i></button></form>
+  </div>
+</div>
+
+<ul class="nav nav-tabs mb-3" role="tablist">
+  <li class="nav-item"><button class="nav-link active" data-bs-toggle="tab" data-bs-target="#t-stats">1. Inspection</button></li>
+  <li class="nav-item"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#t-prep">2. Preparation</button></li>
+  <li class="nav-item"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#t-jobs">Jobs ({{ jobs|length }})</button></li>
+</ul>
+<div class="tab-content">
+<div class="tab-pane fade show active" id="t-stats">
+  <form method="post" action="{{ url_for('dataset_inspect', ds_id=ds.id) }}" class="d-flex gap-2 align-items-center mb-3">
+    <span>Compute statistics with Spark on</span>
+    <select name="cluster_size" class="form-select form-select-sm w-auto">{% for n in sizes %}<option value="{{ n }}" {{ 'selected' if n==2 }}>{{ n }} worker{{ 's' if n>1 }}</option>{% endfor %}</select>
+    <button class="btn btn-sm btn-success"><i class="bi bi-search"></i> Run inspection</button>
+    {% if insp_job %}<span class="small text-muted">Last inspection: <a href="{{ url_for('job', job_id=insp_job.id) }}">{{ insp_job.ended|dt }}</a></span>{% endif %}
+  </form>
+  {% if insp %}{{ result_view(insp) }}{% else %}
+  <div class="card"><div class="card-body"><h6>Columns (detected from a sample)</h6>
+    <table class="table table-sm mb-0"><thead><tr><th>Column</th><th>Type (sample)</th></tr></thead><tbody>
+    {% for c in ds.columns %}<tr><td>{{ c.name }}</td><td>{{ c.type }}</td></tr>{% endfor %}</tbody></table>
+    <div class="text-muted small mt-2">Run an inspection to get the full statistics computed by Spark.</div></div></div>
+  {% endif %}
+</div>
+
+<div class="tab-pane fade" id="t-prep">
+  <div class="card"><div class="card-body">
+  <form method="post" action="{{ url_for('dataset_prepare', ds_id=ds.id) }}">
+    <p class="text-muted">The prepared data is written as a new Parquet dataset; the original stays unchanged.</p>
+    <div class="row g-3">
+      <div class="col-md-6"><label class="form-label fw-semibold">Missing values</label>
+        <select name="missing" class="form-select">
+          <option value="none">Keep as they are</option><option value="drop">Remove rows with missing values</option>
+          <option value="mean">Fill numbers with the mean (text: most frequent value)</option>
+          <option value="median">Fill numbers with the median (text: most frequent value)</option>
+          <option value="mode">Fill with the most frequent value</option></select></div>
+      <div class="col-md-6"><label class="form-label fw-semibold">Scaling of numeric columns</label>
+        <select name="scale" class="form-select"><option value="none">No scaling</option>
+          <option value="minmax">Min-max normalization (0–1)</option><option value="standard">Standardization (z-score)</option></select></div>
+      <div class="col-md-6"><div class="form-check mt-2"><input class="form-check-input" type="checkbox" name="dedup" id="dedup" value="1">
+        <label class="form-check-label fw-semibold" for="dedup">Remove duplicate rows</label></div></div>
+      <div class="col-md-6"><label class="form-label fw-semibold">Do not scale (e.g. the label column)</label>
+        <select name="scale_exclude" class="form-select" multiple size="4">{% for c in ds.columns %}<option>{{ c.name }}</option>{% endfor %}</select></div>
+      <div class="col-md-6"><label class="form-label fw-semibold">Remove columns</label>
+        <select name="drop_columns" class="form-select" multiple size="6">{% for c in ds.columns %}<option>{{ c.name }}</option>{% endfor %}</select>
+        <div class="form-text">Ctrl/Cmd + click to choose several.</div></div>
+      <div class="col-md-6"><label class="form-label fw-semibold">Workers</label>
+        <select name="cluster_size" class="form-select w-auto">{% for n in sizes %}<option value="{{ n }}" {{ 'selected' if n==2 }}>{{ n }}</option>{% endfor %}</select></div>
+    </div>
+    <button class="btn btn-success mt-3"><i class="bi bi-magic"></i> Prepare data</button>
+  </form></div></div>
+</div>
+<div class="tab-pane fade" id="t-jobs"><div class="card"><div class="card-body">{{ job_table(jobs, false) }}</div></div></div>
+</div>
+{% endblock %}

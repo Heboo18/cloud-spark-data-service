@@ -1,0 +1,30 @@
+{% extends "base.html" %}{% from "_macros.html" import job_table with context %}
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-3">
+  <div><h3 class="mb-0">Cloud-Based Parallel Data Processing Service</h3>
+  <div class="text-muted">Upload datasets, prepare them and run distributed analytics on an Apache Spark cluster.</div></div>
+  <a class="btn btn-primary" href="{{ url_for('analyze') }}"><i class="bi bi-play-fill"></i> Run analysis</a>
+</div>
+<div class="row g-3 mb-4">
+  <div class="col-md-3"><div class="card metric"><div class="card-body"><div class="label">Spark cluster</div>
+    <div class="value">{% if cluster.ok %}<span class="text-success">{{ cluster.workers }} workers</span>{% else %}<span class="text-danger">Offline</span>{% endif %}</div>
+    <div class="small text-muted">{{ cluster.cores }} cores{% if cluster.ok %}, {{ cluster.cores_used }} in use{% endif %}</div></div></div></div>
+  <div class="col-md-3"><div class="card metric"><div class="card-body"><div class="label">Datasets</div><div class="value">{{ datasets|length }}</div><div class="small text-muted">stored in {{ 'Azure Blob' if blob_enabled else 'local volume' }}</div></div></div></div>
+  <div class="col-md-3"><div class="card metric"><div class="card-body"><div class="label">Jobs completed</div><div class="value">{{ counts.Completed }}</div><div class="small text-muted">{{ counts.Failed }} failed</div></div></div></div>
+  <div class="col-md-3"><div class="card metric"><div class="card-body"><div class="label">Queue</div><div class="value">{{ counts.Running }} running</div><div class="small text-muted">{{ counts.Scheduled }} scheduled</div></div></div></div>
+</div>
+<div class="row g-3 mb-4">
+  {% for step, icon, title, text, link in [
+     (1,'cloud-upload','Upload a dataset','CSV, JSON, Parquet (TXT, PDF, XLSX are converted).', url_for('datasets')),
+     (2,'clipboard-data','Inspect & prepare','Statistics, missing values, duplicates, scaling.', url_for('datasets')),
+     (3,'cpu','Run analytics','Classification, K-Means, FP-Growth, time aggregation on 1–8 workers.', url_for('analyze')),
+     (4,'graph-up','Evaluate performance','Repeat runs on 1, 2, 4, 8 workers; speedup and efficiency.', url_for('performance'))] %}
+  <div class="col-md-3"><a class="text-decoration-none text-reset" href="{{ link }}"><div class="card h-100"><div class="card-body">
+    <div class="text-primary fs-3"><i class="bi bi-{{ icon }}"></i></div><h6>{{ step }}. {{ title }}</h6><div class="small text-muted">{{ text }}</div></div></div></a></div>
+  {% endfor %}
+</div>
+<div class="card"><div class="card-body">
+  <div class="d-flex justify-content-between"><h5>Recent jobs</h5><a href="{{ url_for('jobs') }}">All jobs →</a></div>
+  {{ job_table(jobs) }}
+</div></div>
+{% endblock %}

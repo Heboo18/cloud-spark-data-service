@@ -1,0 +1,24 @@
+{% extends "base.html" %}{% from "_macros.html" import job_table with context %}{% block title %}Benchmark{% endblock %}
+{% block content %}
+<div class="d-flex justify-content-between align-items-start mb-3">
+  <div><h3 class="mb-0">{{ b.label }}</h3><div class="text-muted small">{{ TASK_INFO[b.type][0] }} · dataset {{ b.dataset_name }} · sizes {{ b.sizes }} · {{ b.repeats }} repeats{% if b.params.replicate %} · data replicated ×{{ b.params.replicate }}{% endif %}</div></div>
+  <div class="d-flex gap-2"><a class="btn btn-outline-secondary btn-sm" href="{{ url_for('performance_csv', bid=b.id) }}"><i class="bi bi-filetype-csv"></i> Export CSV</a>
+  <form method="post" action="{{ url_for('performance_delete', bid=b.id) }}" onsubmit="return confirm('Delete this benchmark summary?')"><button class="btn btn-outline-danger btn-sm"><i class="bi bi-trash"></i></button></form></div>
+</div>
+{% if s.done < s.total %}<div class="alert alert-info"><span class="spinner-border spinner-border-sm"></span> {{ s.done }} of {{ s.total }} runs finished. This page refreshes automatically.</div>{% endif %}
+<div class="card mb-4"><div class="card-body"><h6>Results</h6>
+<table class="table table-bordered text-center mb-0"><thead class="table-light"><tr><th>Cluster Size</th><th>Runs (s)</th><th>Execution Time (sec, avg)</th><th>Speedup</th><th>Efficiency</th></tr></thead><tbody>
+{% for r in s.rows %}<tr><td>{{ r.n }} Machine{{ 's' if r.n > 1 }}</td><td class="small">{{ r.times|join(' · ') or '—' }}</td><td><b>{{ r.avg|num }}</b></td><td>{{ r.speedup|num }}</td><td>{{ r.efficiency|num }}</td></tr>{% endfor %}
+</tbody></table></div></div>
+{% set labels = s.rows|map(attribute='n')|list %}
+<div class="row g-3 mb-4">
+  <div class="col-lg-4"><div class="card"><div class="card-body"><h6>Average execution time (s)</h6><div class="chart-box">
+    <canvas data-spec='{{ {"type":"line","labels":labels,"xlabel":"Workers","ylabel":"Seconds","series":[{"name":"Time","data":s.rows|map(attribute="avg")|list}]}|tojson|forceescape }}'></canvas></div></div></div></div>
+  <div class="col-lg-4"><div class="card"><div class="card-body"><h6>Speedup vs ideal</h6><div class="chart-box">
+    <canvas data-spec='{{ {"type":"line","labels":labels,"xlabel":"Workers","ylabel":"Speedup","series":[{"name":"Measured","data":s.rows|map(attribute="speedup")|list},{"name":"Ideal (linear)","data":labels,"dash":true}]}|tojson|forceescape }}'></canvas></div></div></div></div>
+  <div class="col-lg-4"><div class="card"><div class="card-body"><h6>Efficiency</h6><div class="chart-box">
+    <canvas data-spec='{{ {"type":"bar","labels":labels,"xlabel":"Workers","ylabel":"Efficiency","series":[{"name":"Efficiency","data":s.rows|map(attribute="efficiency")|list}]}|tojson|forceescape }}'></canvas></div></div></div></div>
+</div>
+<div class="card"><div class="card-body"><h6>All runs</h6>{{ job_table(jobs, false) }}</div></div>
+{% endblock %}
+{% block scripts %}{% if s.done < s.total %}<script>setTimeout(() => location.reload(), 5000);</script>{% endif %}{% endblock %}

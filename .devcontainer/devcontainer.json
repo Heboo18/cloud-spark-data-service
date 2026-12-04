@@ -1,0 +1,14 @@
+{
+  "name": "Cloud Spark Data Service",
+  "image": "mcr.microsoft.com/devcontainers/base:ubuntu",
+  "features": {
+    "ghcr.io/devcontainers/features/docker-in-docker:2": {}
+  },
+  "hostRequirements": { "cpus": 4, "memory": "16gb" },
+  "postCreateCommand": "cp -n .env.example .env && echo 'WEB_PORT=8000' >> .env",
+  "forwardPorts": [8000, 8080],
+  "portsAttributes": {
+    "8000": { "label": "Web app", "onAutoForward": "openBrowser" },
+    "8080": { "label": "Spark master UI" }
+  }
+}

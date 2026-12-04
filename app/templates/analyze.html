@@ -1,0 +1,100 @@
+{% extends "base.html" %}{% block title %}Run analysis{% endblock %}
+{% block content %}
+<h3>Run an analysis job</h3>
+{% if not datasets %}<div class="alert alert-warning">Upload a dataset first on the <a href="{{ url_for('datasets') }}">Datasets</a> page.</div>{% endif %}
+<form method="post" class="card"><div class="card-body">
+  <div class="row g-3">
+    <div class="col-md-5"><label class="form-label fw-semibold">1. Dataset</label>
+      <select name="dataset_id" id="ds" class="form-select" required>
+        {% for d in datasets %}<option value="{{ d.id }}" {{ 'selected' if d.id == selected_ds }}>{{ d.name }} ({{ d.format }}, {{ d.size_bytes|mb }})</option>{% endfor %}
+      </select></div>
+    <div class="col-md-4"><label class="form-label fw-semibold">2. Task</label>
+      <select name="task" id="task" class="form-select">
+        {% for t in analytics %}<option value="{{ t }}" {{ 'selected' if t == selected_task }}>{{ TASK_INFO[t][0] }} — {{ TASK_INFO[t][1] }}</option>{% endfor %}
+      </select></div>
+    <div class="col-md-3"><label class="form-label fw-semibold">3. Cluster size</label>
+      <select name="cluster_size" class="form-select">{% for n in sizes %}<option value="{{ n }}" {{ 'selected' if n == 4 }}>{{ n }} worker{{ 's' if n > 1 }}</option>{% endfor %}</select></div>
+  </div>
+  <hr>
+  <h6 class="fw-semibold">4. Parameters</h6>
+
+  <div class="task-form" data-task="classification"><div class="row g-3">
+    <div class="col-md-4"><label class="form-label">Label (class) column</label><select name="label_col" class="form-select cols"></select></div>
+    <div class="col-md-4"><label class="form-label">Algorithm</label><select name="algorithm" class="form-select">
+      <option value="random_forest">Random Forest</option><option value="logistic_regression">Logistic Regression</option></select></div>
+    <div class="col-md-2"><label class="form-label">Test share</label><input name="test_ratio" class="form-control" value="0.2"></div>
+    <div class="col-md-1"><label class="form-label">Trees</label><input name="num_trees" class="form-control" value="30"></div>
+    <div class="col-md-1"><label class="form-label">Depth</label><input name="max_depth" class="form-control" value="10"></div>
+    <div class="col-12"><label class="form-label">Feature columns <a href="#" class="small sel-all" data-target="feature_cols">select all</a></label>
+      <select name="feature_cols" class="form-select cols" multiple size="8"></select></div>
+  </div></div>
+
+  <div class="task-form" data-task="clustering"><div class="row g-3">
+    <div class="col-md-2"><label class="form-label">Number of clusters (k)</label><input name="k" class="form-control" value="4"></div>
+    <div class="col-md-4 d-flex align-items-end"><div class="form-check"><input class="form-check-input" type="checkbox" name="evaluate_k" id="ek" value="1">
+      <label class="form-check-label" for="ek">Also compare k = 2…8 (silhouette and elbow)</label></div></div>
+    <div class="col-12"><label class="form-label">Numeric feature columns <a href="#" class="small sel-all" data-target="km_feature_cols">select all numeric</a></label>
+      <select name="km_feature_cols" class="form-select cols numeric" multiple size="8"></select></div>
+  </div></div>
+
+  <div class="task-form" data-task="fpgrowth"><div class="row g-3">
+    <div class="col-md-3"><label class="form-label">Transaction ID column</label><select name="transaction_col" class="form-select cols"></select></div>
+    <div class="col-md-3"><label class="form-label">Item column</label><select name="item_col" class="form-select cols"></select></div>
+    <div class="col-md-2"><label class="form-label">Min support</label><input name="min_support" class="form-control" value="0.02"></div>
+    <div class="col-md-2"><label class="form-label">Min confidence</label><input name="min_confidence" class="form-control" value="0.3"></div>
+    <div class="col-12 small text-muted">Or, if each row already holds a whole basket (e.g. "milk,bread,eggs"):</div>
+    <div class="col-md-3"><label class="form-label">Items-list column (optional)</label><select name="items_col" class="form-select cols optional"></select></div>
+    <div class="col-md-2"><label class="form-label">Separator</label><input name="separator" class="form-control" value=","></div>
+  </div></div>
+
+  <div class="task-form" data-task="time_aggregation"><div class="row g-3">
+    <div class="col-md-3"><label class="form-label">Date/time column</label><select name="date_col" class="form-select cols"></select></div>
+    <div class="col-md-3"><label class="form-label">Value column (empty = count)</label><select name="value_col" class="form-select cols optional"></select></div>
+    <div class="col-md-3"><label class="form-label">× multiply by (optional, e.g. price)</label><select name="value_col2" class="form-select cols optional"></select></div>
+    <div class="col-md-3"><label class="form-label">Group by (optional)</label><select name="group_col" class="form-select cols optional"></select></div>
+    <div class="col-md-3"><label class="form-label">Granularity</label><select name="granularity" class="form-select">
+      <option value="day">Day</option><option value="week">Week</option><option value="month" selected>Month</option><option value="year">Year</option></select></div>
+    <div class="col-md-3"><label class="form-label">Date format (optional)</label><input name="date_format" class="form-control" placeholder="e.g. dd/MM/yyyy HH:mm"></div>
+  </div></div>
+
+  <details class="mt-3"><summary class="small">Advanced: enlarge the data for scalability tests</summary>
+    <div class="row g-2 mt-1"><div class="col-md-3"><label class="form-label small">Replicate rows × </label><input name="replicate" class="form-control form-control-sm" value="1"></div>
+    <div class="col-md-9 small text-muted pt-4">Repeats every row this many times, so small datasets give measurable work on 8 workers.</div></div>
+  </details>
+  <button class="btn btn-primary mt-4"><i class="bi bi-send"></i> Submit job</button>
+</div></form>
+{% endblock %}
+{% block scripts %}
+<script>
+const COLUMNS = {{ columns|tojson }};
+const NUMERIC = ["int", "bigint", "double", "float", "long", "smallint", "tinyint"];
+function isNum(t) { return NUMERIC.some(n => (t || "").startsWith(n)) || (t || "").startsWith("decimal"); }
+function fill() {
+  const cols = COLUMNS[document.getElementById("ds").value] || [];
+  document.querySelectorAll("select.cols").forEach(sel => {
+    const list = sel.classList.contains("numeric") ? cols.filter(c => isNum(c.type)) : cols;
+    sel.innerHTML = (sel.classList.contains("optional") ? '<option value="">— none —</option>' : "") +
+      list.map(c => `<option value="${c.name}">${c.name} (${c.type})</option>`).join("");
+  });
+  const label = document.querySelector("select[name=label_col]");
+  if (label && cols.length) label.value = cols[cols.length - 1].name;   // often the last column
+}
+function showTask() {
+  const t = document.getElementById("task").value;
+  document.querySelectorAll(".task-form").forEach(f => {
+    const on = f.dataset.task === t;
+    f.style.display = on ? "" : "none";
+    f.querySelectorAll("select, input").forEach(i => i.disabled = !on);
+  });
+}
+document.querySelectorAll(".sel-all").forEach(a => a.addEventListener("click", e => {
+  e.preventDefault();
+  const sel = document.querySelector(`select[name=${a.dataset.target}]`);
+  const label = document.querySelector("select[name=label_col]").value;
+  [...sel.options].forEach(o => o.selected = (a.dataset.target !== "feature_cols" || o.value !== label));
+}));
+document.getElementById("ds").addEventListener("change", fill);
+document.getElementById("task").addEventListener("change", showTask);
+fill(); showTask();
+</script>
+{% endblock %}

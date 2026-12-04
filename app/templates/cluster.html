@@ -1,0 +1,15 @@
+{% extends "base.html" %}{% block title %}Cluster{% endblock %}
+{% block content %}
+<h3>Spark cluster</h3>
+{% if not cluster.ok %}<div class="alert alert-danger">The Spark master is not reachable: {{ cluster.error }}</div>{% endif %}
+<div class="row g-3 mb-4">
+  {% for k, v in [('Master', spark_master), ('Alive workers', cluster.workers), ('Total cores', cluster.cores), ('Cores in use', cluster.cores_used), ('Executor memory', executor_memory), ('Partitions per job', partitions)] %}
+  <div class="col-md-2 col-6"><div class="card metric h-100"><div class="card-body"><div class="label">{{ k }}</div><div class="value small">{{ v }}</div></div></div></div>
+  {% endfor %}
+</div>
+<div class="alert alert-info small">Each worker offers 1 core. A job submitted with <b>n</b> workers gets <code>spark.cores.max = n</code> and one 1-core executor per worker, so the same job can run on 1, 2, 4 or 8 workers.</div>
+<div class="card"><div class="card-body"><h6>Workers</h6>
+<table class="table table-sm"><thead><tr><th>Worker</th><th>Host</th><th>Cores</th><th>Memory (MB)</th><th>State</th></tr></thead><tbody>
+{% for w in cluster.worker_list or [] %}<tr><td><code>{{ w.id }}</code></td><td>{{ w.host }}</td><td>{{ w.cores }}</td><td>{{ w.memory }}</td><td>{{ w.state }}</td></tr>{% endfor %}
+</tbody></table></div></div>
+{% endblock %}
