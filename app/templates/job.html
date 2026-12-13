@@ -3,6 +3,8 @@
 <div class="d-flex justify-content-between align-items-start mb-3">
   <div><h3 class="mb-0">{{ TASK_INFO[j.type][0] }} {{ status_badge(j.status) }}</h3>
     <div class="text-muted small">Job <code>{{ j.id }}</code> on <a href="{{ url_for('dataset', ds_id=j.dataset_id) }}">{{ j.dataset_name }}</a> · {{ j.cluster_size }} worker{{ 's' if j.cluster_size > 1 }}
+    {% if j.run_page_url %} · <a href="{{ j.run_page_url }}" target="_blank">Databricks run {{ j.run_id }} ↗</a>{% endif %}
+    {% if j.databricks_state %} · <span class="text-muted">{{ j.databricks_state }}</span>{% endif %}
     {% if bench %} · part of benchmark <a href="{{ url_for('performance_detail', bid=bench.id) }}">{{ bench.label }}</a> (repeat {{ j.repeat }}){% endif %}</div></div>
   {% if j.status in ['Completed', 'Failed'] %}
   <form method="post" action="{{ url_for('job_rerun', job_id=j.id) }}" class="d-flex gap-2">
@@ -11,11 +13,11 @@
   {% endif %}
 </div>
 <div class="row g-3 mb-4">
-  {% for k, v in [('Submitted', j.created|dt), ('Started', j.started|dt), ('Finished', j.ended|dt), ('Total duration (s)', j.duration|num), ('Spark processing time (s)', j.spark_seconds|num), ('Executors', j.executors if j.executors is not none else '—')] %}
+  {% for k, v in [('Submitted', j.created|dt), ('Started', j.started|dt), ('Finished', j.ended|dt), ('Total duration (s)', j.duration|num), ('Spark processing time (s)', j.spark_seconds|num), ('Parallel workers', j.cluster_size)] %}
   <div class="col-md-2 col-6"><div class="card metric h-100"><div class="card-body"><div class="label">{{ k }}</div><div class="value" style="font-size:1rem">{{ v }}</div></div></div></div>
   {% endfor %}
 </div>
-{% if j.status in ['Scheduled', 'Running'] %}
+{% if j.status in ['Queued', 'Running'] %}
   <div class="alert alert-info"><span class="spinner-border spinner-border-sm"></span> The job is {{ j.status|lower }}. This page refreshes automatically.</div>
 {% endif %}
 {% if j.status == 'Failed' %}<div class="alert alert-danger"><b>Error:</b> {{ j.error }}</div>{% endif %}
@@ -45,4 +47,4 @@
 {% if log_tail %}<details {{ 'open' if j.status == 'Failed' }}><summary>Execution log (warnings and errors) · <a href="{{ url_for('job_log', job_id=j.id) }}">full log</a></summary><pre class="log mt-2">{{ log_tail }}</pre></details>{% endif %}
 {% if res and res.traceback %}<details><summary>Technical details</summary><pre class="log mt-2">{{ res.traceback }}</pre></details>{% endif %}
 {% endblock %}
-{% block scripts %}{% if j.status in ['Scheduled', 'Running'] %}<script>setTimeout(() => location.reload(), 3000);</script>{% endif %}{% endblock %}
+{% block scripts %}{% if j.status in ['Queued', 'Running'] %}<script>setTimeout(() => location.reload(), 3000);</script>{% endif %}{% endblock %}

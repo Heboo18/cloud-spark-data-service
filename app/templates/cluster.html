@@ -1,15 +1,21 @@
-{% extends "base.html" %}{% block title %}Cluster{% endblock %}
+{% extends "base.html" %}{% block title %}Platform{% endblock %}
 {% block content %}
-<h3>Spark cluster</h3>
-{% if not cluster.ok %}<div class="alert alert-danger">The Spark master is not reachable: {{ cluster.error }}</div>{% endif %}
+<h3>Cloud platform: Databricks</h3>
+{% if not p.ok %}<div class="alert alert-danger">Databricks is not reachable or the runner job is not configured: {{ p.error }}</div>{% endif %}
 <div class="row g-3 mb-4">
-  {% for k, v in [('Master', spark_master), ('Alive workers', cluster.workers), ('Total cores', cluster.cores), ('Cores in use', cluster.cores_used), ('Executor memory', executor_memory), ('Partitions per job', partitions)] %}
-  <div class="col-md-2 col-6"><div class="card metric h-100"><div class="card-body"><div class="label">{{ k }}</div><div class="value small">{{ v }}</div></div></div></div>
+  {% for k, v in [('Workspace', p.host or '—'), ('Spark compute', 'Serverless'), ('Runner job', (p.job_name or '—') ~ ' (#' ~ (p.job_id or '—') ~ ')'), ('Cloud storage', p.volume)] %}
+  <div class="col-md-3"><div class="card metric h-100"><div class="card-body"><div class="label">{{ k }}</div><div class="value" style="font-size:.95rem;word-break:break-all">{{ v }}</div></div></div></div>
   {% endfor %}
 </div>
-<div class="alert alert-info small">Each worker offers 1 core. A job submitted with <b>n</b> workers gets <code>spark.cores.max = n</code> and one 1-core executor per worker, so the same job can run on 1, 2, 4 or 8 workers.</div>
-<div class="card"><div class="card-body"><h6>Workers</h6>
-<table class="table table-sm"><thead><tr><th>Worker</th><th>Host</th><th>Cores</th><th>Memory (MB)</th><th>State</th></tr></thead><tbody>
-{% for w in cluster.worker_list or [] %}<tr><td><code>{{ w.id }}</code></td><td>{{ w.host }}</td><td>{{ w.cores }}</td><td>{{ w.memory }}</td><td>{{ w.state }}</td></tr>{% endfor %}
+<div class="alert alert-info small">
+  Every job is submitted through the Databricks Jobs API to the job <b>{{ p.job_name or 'spark-data-service-runner' }}</b>, which runs PySpark on serverless compute and reads/writes the data in the Unity Catalog volume.
+  Databricks Free Edition does not allow choosing the number of machines, so the number of <b>workers</b> ({{ levels|join(', ') }}) is applied as the level of parallelism:
+  the data is split into <i>n</i> partitions and <code>spark.sql.shuffle.partitions = n</code>, so at most <i>n</i> Spark tasks run at the same time.
+  {% if p.job_url %}<a href="{{ p.job_url }}" target="_blank">Open the job in Databricks ↗</a>{% endif %}
+</div>
+<div class="card"><div class="card-body"><h6>Latest Databricks runs</h6>
+<table class="table table-sm"><thead><tr><th>Run</th><th>State</th><th>Started</th><th class="text-end">Duration (s)</th></tr></thead><tbody>
+{% for r in p.runs %}<tr><td><a href="{{ r.url }}" target="_blank">{{ r.run_id }}</a></td><td>{{ r.state }}</td><td>{{ r.start|dt }}</td><td class="text-end">{{ r.duration|num }}</td></tr>
+{% else %}<tr><td colspan="4" class="text-muted">No runs yet.</td></tr>{% endfor %}
 </tbody></table></div></div>
 {% endblock %}

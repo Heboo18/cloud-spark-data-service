@@ -21,7 +21,6 @@ from pyspark.ml.evaluation import ClusteringEvaluator, MulticlassClassificationE
 from pyspark.ml.feature import (Imputer, OneHotEncoder, PCA, StandardScaler,
                                 StringIndexer, VectorAssembler)
 from pyspark.ml.fpm import FPGrowth
-from pyspark.ml.stat import Correlation
 from pyspark.sql import functions as F
 from pyspark.sql import types as T
 
@@ -35,11 +34,14 @@ NUMERIC = (T.ByteType, T.ShortType, T.IntegerType, T.LongType, T.FloatType,
 # Loading
 # ----------------------------------------------------------------------------
 def load_dataset(spark, meta, data_root, replicate=1, partitions=None):
+    """Read a dataset from the Unity Catalog volume and spread it over `partitions` partitions."""
     p = os.path.join(data_root, meta["path"])
     fmt = meta["format"]
     if fmt == "csv":
-        df = (spark.read.option("header", True).option("inferSchema", True)
-              .option("multiLine", False).option("escape", '"').csv(p))
+        df = (spark.read.option("header", meta.get("header", True)).option("inferSchema", True)
+              .option("sep", meta.get("sep", ",")).option("escape", '"').csv(p))
+        if meta.get("column_names"):
+            df = df.toDF(*meta["column_names"])
     elif fmt == "json":
         df = spark.read.json(p)
         if df.columns == ["_corrupt_record"]:
@@ -121,7 +123,6 @@ def _cols(params, key):
 # 1) Inspection: descriptive statistics before processing
 # ----------------------------------------------------------------------------
 def inspect(spark, df, params, ctx):
-    df = df.cache()
     n_rows = df.count()
     cols = df.columns
     num_cols = [c for c in cols if is_numeric(df, c)]
@@ -172,13 +173,16 @@ def inspect(spark, df, params, ctx):
     # Correlation between numeric features (limited to keep the matrix readable)
     corr_cols = num_cols[:12]
     if len(corr_cols) >= 2:
-        vec = VectorAssembler(inputCols=corr_cols, outputCol="_v", handleInvalid="skip").transform(df)
-        m = Correlation.corr(vec, "_v").head()[0].toArray()
+        pairs = [(a, b) for i, a in enumerate(corr_cols) for b in corr_cols[i + 1:]]
+        cr = df.agg(*[F.corr(F.col(a).cast("double"), F.col(b).cast("double")).alias(f"{a}__{b}")
+                      for a, b in pairs]).collect()[0].asDict()
+        m = {c: {c: 1.0} for c in corr_cols}
+        for a, b in pairs:
+            m[a][b] = m[b][a] = cr.get(f"{a}__{b}")
         tables.append({
             "title": "Pearson correlation (numeric columns)",
             "columns": [""] + corr_cols,
-            "rows": [[corr_cols[i]] + [_num(m[i][j], 3) for j in range(len(corr_cols))]
-                     for i in range(len(corr_cols))],
+            "rows": [[a] + [_num(m[a][b], 3) for b in corr_cols] for a in corr_cols],
         })
 
     preview = df.limit(20).toPandas()
@@ -186,7 +190,6 @@ def inspect(spark, df, params, ctx):
                    "rows": _rows(preview)})
     _save_csv(pd.DataFrame(rows, columns=tables[0]["columns"]), ctx, "column_statistics.csv")
 
-    df.unpersist()
     return {
         "summary": f"{n_rows:,} rows × {len(cols)} columns, {total_missing:,} missing cells, "
                    f"{n_rows - n_distinct_rows:,} duplicate rows.",
@@ -356,7 +359,7 @@ def classification(spark, df, params, ctx):
 
     train, test = df.randomSplit([1 - test_ratio, test_ratio], seed=seed)
     model = Pipeline(stages=stages).fit(train)
-    pred = model.transform(test).cache()
+    pred = model.transform(test)
 
     ev = MulticlassClassificationEvaluator(labelCol="label", predictionCol="prediction")
     m = {k: ev.evaluate(pred, {ev.metricName: k})
@@ -407,7 +410,6 @@ def classification(spark, df, params, ctx):
               .limit(500).toPandas())
     sample["predicted_label"] = sample["predicted_index"].map(lambda i: labels[i] if 0 <= i < k else None)
     _save_csv(sample.drop(columns=["predicted_index"]), ctx, "predictions_sample.csv")
-    pred.unpersist()
     algo_name = "Random Forest" if algo == "random_forest" else "Logistic Regression"
     return {
         "summary": f"{algo_name} predicting '{label}' from {len(feats)} features: "
@@ -418,6 +420,13 @@ def classification(spark, df, params, ctx):
                     "Train rows": n_train, "Test rows": n_test, "Classes": k},
         "tables": tables, "charts": charts,
     }
+
+
+def _training_cost(model):
+    try:
+        return model.summary.trainingCost
+    except Exception:
+        return None
 
 
 # ----------------------------------------------------------------------------
@@ -436,7 +445,7 @@ def clustering(spark, df, params, ctx):
     prep = Pipeline(stages=[VectorAssembler(inputCols=feats, outputCol="raw", handleInvalid="skip"),
                             StandardScaler(inputCol="raw", outputCol="features", withMean=True, withStd=True)]
                     ).fit(df)
-    data = prep.transform(df).cache()
+    data = prep.transform(df)
     n = data.count()
     ev = ClusteringEvaluator(featuresCol="features")
 
@@ -446,7 +455,7 @@ def clustering(spark, df, params, ctx):
         for kk in ks:
             mdl = KMeans(k=kk, seed=seed, featuresCol="features").fit(data)
             sil.append(_num(ev.evaluate(mdl.transform(data))))
-            cost.append(_num(mdl.summary.trainingCost, 1))
+            cost.append(_num(_training_cost(mdl), 1))
         charts.append({"type": "line", "title": "Silhouette score by k (higher is better)",
                        "labels": ks, "series": [{"name": "Silhouette", "data": sil}]})
         charts.append({"type": "line", "title": "Within-cluster cost by k (elbow method)",
@@ -455,7 +464,7 @@ def clustering(spark, df, params, ctx):
                        "rows": [[ks[i], sil[i], cost[i]] for i in range(len(ks))]})
 
     model = KMeans(k=k, seed=seed, featuresCol="features", maxIter=int(params.get("max_iter", 30))).fit(data)
-    out = model.transform(data).cache()
+    out = model.transform(data)
     silhouette = ev.evaluate(out)
 
     prof = (out.groupBy("prediction").agg(F.count("*").alias("size"), *[F.avg(c).alias(c) for c in feats])
@@ -481,13 +490,11 @@ def clustering(spark, df, params, ctx):
     _save_csv(prof.rename(columns={"prediction": "cluster"}), ctx, "cluster_profiles.csv")
     _save_csv(out.select(*feats, F.col("prediction").alias("cluster")).limit(2000).toPandas(), ctx,
               "cluster_assignments_sample.csv")
-    data.unpersist()
-    out.unpersist()
     return {
         "summary": f"K-Means with k={k} on {len(feats)} standardized features over {n:,} rows: "
                    f"silhouette {silhouette:.3f}.",
         "metrics": {"k": k, "Rows clustered": n, "Silhouette": _num(silhouette),
-                    "Within-cluster cost": _num(model.summary.trainingCost, 1), "Features": len(feats)},
+                    "Within-cluster cost": _num(_training_cost(model), 1), "Features": len(feats)},
         "tables": tables, "charts": charts,
     }
 
@@ -508,15 +515,15 @@ def fpgrowth(spark, df, params, ctx):
         d = df.select(F.col(t).cast("string").alias("t"), F.trim(F.col(i).cast("string")).alias("i")).dropna()
         d = d.where(F.col("i") != "")
         baskets = d.groupBy("t").agg(F.collect_set("i").alias("items"))
-    baskets = baskets.where(F.size("items") > 0).cache()
+    baskets = baskets.where(F.size("items") > 0)
     n_baskets = baskets.count()
 
     model = FPGrowth(itemsCol="items", minSupport=min_support, minConfidence=min_conf).fit(baskets)
-    items = model.freqItemsets.cache()
+    items = model.freqItemsets
     n_items = items.count()
     top_items = (items.withColumn("size", F.size("items")).orderBy(F.desc("freq")).limit(50).toPandas())
     top_items["support"] = top_items["freq"] / n_baskets
-    rules = model.associationRules.cache()
+    rules = model.associationRules
     n_rules = rules.count()
     top_rules = rules.orderBy(F.desc("lift"), F.desc("confidence")).limit(50).toPandas()
 
@@ -535,7 +542,6 @@ def fpgrowth(spark, df, params, ctx):
     ]
     _save_csv(top_items, ctx, "frequent_itemsets.csv")
     _save_csv(top_rules, ctx, "association_rules.csv")
-    baskets.unpersist()
     return {
         "summary": f"FP-Growth on {n_baskets:,} transactions found {n_items:,} frequent itemsets and "
                    f"{n_rules:,} rules (min support {min_support}, min confidence {min_conf}).",

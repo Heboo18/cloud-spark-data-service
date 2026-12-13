@@ -1,21 +1,22 @@
-"""Persistence layer.
+"""Persistence layer of the web application.
 
-All state lives under DATA_ROOT (a Docker volume shared with every Spark worker)
-as JSON documents and data files. When AZURE_STORAGE_CONNECTION_STRING is set,
-every file written is mirrored to an Azure Blob Storage container and restored
-from it on start-up, so uploads, results and job history survive VM rebuilds.
+The permanent copy of every dataset, job document, result and benchmark lives in a
+Unity Catalog volume (cloud storage), e.g. /Volumes/workspace/default/spark_service.
+The app keeps a local working copy under DATA_ROOT and synchronises it with the volume
+through the Databricks Files API. Spark jobs read and write the volume directly.
 """
 import glob
+import io
 import logging
 import os
 import shutil
-import threading
 import uuid
 from datetime import datetime, timezone
 
-from spark_jobs.common import DATA_ROOT, path, read_json, write_json
+from common import DATA_ROOT, path, read_json, write_json
 
 log = logging.getLogger("store")
+VOLUME_ROOT = os.environ.get("VOLUME_ROOT", "/Volumes/workspace/default/spark_service").rstrip("/")
 
 
 def now_iso():
@@ -27,82 +28,121 @@ def new_id(prefix):
 
 
 # ----------------------------------------------------------------------------
-# Azure Blob mirror
+# Unity Catalog volume (cloud storage)
 # ----------------------------------------------------------------------------
-class BlobMirror:
+class VolumeStorage:
     def __init__(self):
-        self.client = None
-        conn = os.environ.get("AZURE_STORAGE_CONNECTION_STRING", "").strip()
-        self.container_name = os.environ.get("AZURE_STORAGE_CONTAINER", "spark-service")
-        if not conn:
-            log.info("Azure Blob mirror disabled (no connection string)")
+        self.w = None
+        if os.environ.get("LOCAL_ONLY"):
+            log.info("LOCAL_ONLY set: volume synchronisation disabled")
             return
         try:
-            from azure.storage.blob import BlobServiceClient
-            svc = BlobServiceClient.from_connection_string(conn)
-            self.client = svc.get_container_client(self.container_name)
-            if not self.client.exists():
-                self.client.create_container()
-            log.info("Azure Blob mirror enabled: container %s", self.container_name)
-        except Exception as e:  # keep the app usable even if storage is misconfigured
-            log.error("Azure Blob mirror failed to start: %s", e)
-            self.client = None
+            from databricks.sdk import WorkspaceClient
+            self.w = WorkspaceClient()
+            log.info("Using Unity Catalog volume %s", VOLUME_ROOT)
+        except Exception as e:
+            log.error("Databricks SDK not available: %s", e)
 
     @property
     def enabled(self):
-        return self.client is not None
+        return self.w is not None
 
-    def _rel(self, p):
-        return os.path.relpath(p, DATA_ROOT).replace(os.sep, "/")
+    @staticmethod
+    def rel(local_path):
+        return os.path.relpath(local_path, DATA_ROOT).replace(os.sep, "/")
+
+    @staticmethod
+    def remote(rel):
+        return f"{VOLUME_ROOT}/{rel}".rstrip("/")
 
     def upload(self, local_path):
+        """Copy a local file or folder to the volume (overwriting)."""
         if not self.enabled or not os.path.exists(local_path):
             return
-        try:
-            if os.path.isdir(local_path):
-                for f in glob.glob(os.path.join(local_path, "**", "*"), recursive=True):
-                    if os.path.isfile(f):
-                        self.upload(f)
-                return
-            with open(local_path, "rb") as fh:
-                self.client.upload_blob(self._rel(local_path), fh, overwrite=True)
-        except Exception as e:
-            log.error("Blob upload failed for %s: %s", local_path, e)
+        if os.path.isdir(local_path):
+            for f in glob.glob(os.path.join(local_path, "**", "*"), recursive=True):
+                if os.path.isfile(f):
+                    self.upload(f)
+            return
+        with open(local_path, "rb") as fh:
+            self.w.files.upload(self.remote(self.rel(local_path)), fh, overwrite=True)
 
-    def upload_async(self, local_path):
-        threading.Thread(target=self.upload, args=(local_path,), daemon=True).start()
+    def list_files(self, rel):
+        """All files below a folder of the volume (relative paths)."""
+        if not self.enabled:
+            return []
+        out, stack = [], [self.remote(rel)]
+        while stack:
+            d = stack.pop()
+            try:
+                entries = list(self.w.files.list_directory_contents(d))
+            except Exception:
+                continue
+            for e in entries:
+                if e.is_directory:
+                    stack.append(e.path.rstrip("/"))
+                else:
+                    out.append(e.path[len(VOLUME_ROOT) + 1:])
+        return out
 
-    def delete_prefix(self, local_path):
+    def download_file(self, rel, force=False):
+        dest = path(*rel.split("/"))
+        if not self.enabled or (os.path.exists(dest) and not force):
+            return dest
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        resp = self.w.files.download(self.remote(rel))
+        with open(dest, "wb") as fh:
+            shutil.copyfileobj(resp.contents, fh)
+        return dest
+
+    def download_dir(self, rel, force=False):
+        for f in self.list_files(rel):
+            self.download_file(f, force=force)
+
+    def delete(self, rel):
         if not self.enabled:
             return
+        files = self.list_files(rel)
+        for f in files:
+            try:
+                self.w.files.delete(self.remote(f))
+            except Exception as e:
+                log.warning("delete %s: %s", f, e)
+        dirs = sorted({"/".join(f.split("/")[:i]) for f in files for i in range(1, f.count("/") + 1)},
+                      key=len, reverse=True)
+        for d in dirs:
+            if d.startswith(rel.rstrip("/")):
+                try:
+                    self.w.files.delete_directory(self.remote(d))
+                except Exception:
+                    pass
         try:
-            prefix = self._rel(local_path)
-            for b in self.client.list_blobs(name_starts_with=prefix):
-                self.client.delete_blob(b.name)
-        except Exception as e:
-            log.error("Blob delete failed for %s: %s", local_path, e)
+            self.w.files.delete(self.remote(rel))
+        except Exception:
+            pass
 
     def restore(self):
-        """Download blobs that are missing locally (e.g. after recreating the VM)."""
+        """Bring job history, results and dataset descriptions back after an app restart."""
         if not self.enabled:
-            return 0
+            return
         n = 0
-        try:
-            for b in self.client.list_blobs():
-                dest = os.path.join(DATA_ROOT, *b.name.split("/"))
-                if os.path.exists(dest):
-                    continue
-                os.makedirs(os.path.dirname(dest), exist_ok=True)
-                with open(dest, "wb") as fh:
-                    fh.write(self.client.download_blob(b.name).readall())
+        for folder in ("jobs", "results", "benchmarks", "logs"):
+            for f in self.list_files(folder):
+                if not os.path.exists(path(*f.split("/"))):
+                    self.download_file(f)
+                    n += 1
+        for f in self.list_files("datasets"):
+            if f.endswith("/meta.json"):
+                self.download_file(f, force=True)
                 n += 1
-        except Exception as e:
-            log.error("Blob restore failed: %s", e)
-        log.info("Restored %d files from Azure Blob", n)
-        return n
+        log.info("Restored %d files from %s", n, VOLUME_ROOT)
+
+    def incoming(self):
+        """Files placed by the user in the volume folder 'incoming/' (for large uploads)."""
+        return [f for f in self.list_files("incoming")]
 
 
-blob = BlobMirror()
+volume = VolumeStorage()
 
 
 def dir_size(p):
@@ -124,31 +164,36 @@ def get_dataset(ds_id):
     return read_json(path("datasets", ds_id, "meta.json"))
 
 
-def save_dataset(meta, sync=True):
+def save_dataset(meta, upload_data=False):
     p = path("datasets", meta["id"], "meta.json")
     write_json(p, meta)
-    if sync:
-        blob.upload_async(path("datasets", meta["id"]))
+    volume.upload(path("datasets", meta["id"]) if upload_data else p)
     return meta
 
 
+def ensure_dataset_local(meta):
+    """Download the data of a dataset from the volume (used for the download button)."""
+    folder = os.path.dirname(meta["path"]) if meta["format"] != "parquet" else meta["path"]
+    volume.download_dir(folder)
+    return path(meta["path"])
+
+
 def delete_dataset(ds_id):
-    d = path("datasets", ds_id)
-    shutil.rmtree(d, ignore_errors=True)
-    blob.delete_prefix(d)
+    shutil.rmtree(path("datasets", ds_id), ignore_errors=True)
+    volume.delete(f"datasets/{ds_id}")
 
 
 # ----------------------------------------------------------------------------
 # Jobs
 # ----------------------------------------------------------------------------
-STATUSES = ["Scheduled", "Running", "Completed", "Failed"]
+STATUSES = ["Queued", "Running", "Completed", "Failed"]
 
 
 def save_job(job, sync=True):
     p = path("jobs", f"{job['id']}.json")
     write_json(p, job)
     if sync:
-        blob.upload_async(p)
+        volume.upload(p)
     return job
 
 
@@ -174,10 +219,10 @@ def get_result(job_id):
     return read_json(path("results", job_id, "result.json"))
 
 
-def update_job(job_id, **fields):
+def update_job(job_id, sync=True, **fields):
     j = get_job(job_id) or {"id": job_id}
     j.update(fields)
-    return save_job(j)
+    return save_job(j, sync=sync)
 
 
 # ----------------------------------------------------------------------------
@@ -186,7 +231,7 @@ def update_job(job_id, **fields):
 def save_benchmark(b):
     p = path("benchmarks", f"{b['id']}.json")
     write_json(p, b)
-    blob.upload_async(p)
+    volume.upload(p)
     return b
 
 
@@ -200,32 +245,33 @@ def list_benchmarks():
 
 
 def benchmark_summary(b):
-    """Average execution time per cluster size, speedup and efficiency."""
-    jobs = [get_job(j) for j in b.get("job_ids", [])]
-    jobs = [j for j in jobs if j]
+    """Average execution time per parallelism level, speedup (T1/Tn) and efficiency (speedup/n)."""
+    jobs = [j for j in (get_job(x) for x in b.get("job_ids", [])) if j]
     rows, base = [], None
-    done = sum(1 for j in jobs if j.get("status") in ("Completed", "Failed"))
     for n in sorted(b["sizes"]):
         runs = [j for j in jobs if j.get("cluster_size") == n and j.get("status") == "Completed"
                 and j.get("spark_seconds") is not None]
         times = [float(j["spark_seconds"]) for j in runs]
         walls = [float(j["duration"]) for j in runs if j.get("duration") is not None]
         avg = sum(times) / len(times) if times else None
-        if n == min(b["sizes"]) and avg:
-            base = avg * n if n != 1 else avg   # T1 (scaled if the smallest size is not 1)
-        rows.append({"n": n, "runs": len(times), "times": [round(t, 2) for t in times],
-                     "avg": avg, "min": min(times) if times else None, "max": max(times) if times else None,
+        if n == 1 and avg:
+            base = avg
+        rows.append({"n": n, "runs": len(times), "times": [round(t, 2) for t in times], "avg": avg,
+                     "min": min(times) if times else None, "max": max(times) if times else None,
                      "avg_wall": sum(walls) / len(walls) if walls else None})
     for r in rows:
-        if base and r["avg"]:
-            r["speedup"] = base / r["avg"]
-            r["efficiency"] = r["speedup"] / r["n"]
-        else:
-            r["speedup"] = r["efficiency"] = None
-    return {"rows": rows, "total": len(jobs), "done": done,
+        r["speedup"] = base / r["avg"] if base and r["avg"] else None
+        r["efficiency"] = r["speedup"] / r["n"] if r["speedup"] else None
+    return {"rows": rows, "total": len(jobs),
+            "done": sum(1 for j in jobs if j.get("status") in ("Completed", "Failed")),
             "failed": sum(1 for j in jobs if j.get("status") == "Failed")}
 
 
 def ensure_dirs():
     for d in ("datasets", "jobs", "results", "logs", "benchmarks", "tmp"):
         os.makedirs(path(d), exist_ok=True)
+
+
+def read_bytes(p):
+    with open(p, "rb") as f:
+        return io.BytesIO(f.read())

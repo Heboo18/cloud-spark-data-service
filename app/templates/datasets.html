@@ -9,8 +9,26 @@
     <div class="col-md-4"><label class="form-label small">Display name (optional)</label><input class="form-control" name="name" placeholder="e.g. Covertype"></div>
     <div class="col-md-3"><button class="btn btn-primary w-100" onclick="this.innerHTML='Uploading…'"><i class="bi bi-upload"></i> Upload</button></div>
   </form>
-  <div class="small text-muted mt-2">Files are kept in cloud storage, so they remain available after you close the browser.</div>
+  <div class="small text-muted mt-2">Files are kept in the Unity Catalog volume <code>{{ VOLUME_ROOT }}</code>, so they remain available after you close the browser.</div>
 </div></div>
+<div class="card mb-4"><div class="card-body">
+  <h6><i class="bi bi-folder-symlink"></i> Import a large file from the volume</h6>
+  <div class="small text-muted mb-2">For big files, upload them in Databricks (Catalog → workspace → default → spark_service → folder <code>incoming</code>) and import them here.</div>
+  {% if incoming %}
+  <form method="post" action="{{ url_for('dataset_import') }}" class="row g-2 align-items-end">
+    <div class="col-md-5"><select name="rel" class="form-select">{% for f in incoming %}<option value="{{ f }}">{{ f }}</option>{% endfor %}</select></div>
+    <div class="col-md-4"><input class="form-control" name="name" placeholder="Display name (optional)"></div>
+    <div class="col-md-3"><button class="btn btn-outline-primary w-100" onclick="this.innerHTML='Importing…'">Import</button></div>
+  </form>
+  {% else %}<div class="small">No files in <code>incoming/</code> yet.</div>{% endif %}
+</div></div>
+{% for p in processing %}
+  <div class="alert alert-{{ 'info' if p.status == 'processing' else ('success' if p.status == 'done' else 'danger') }} py-2 small">
+    {% if p.status == 'processing' %}<span class="spinner-border spinner-border-sm"></span> Processing <b>{{ p.name }}</b> (converting and storing in the volume)…
+    {% elif p.status == 'done' %}<b>{{ p.name }}</b> is ready. <a href="{{ url_for('dataset', ds_id=p.dataset_id) }}">Open it</a>
+    {% else %}<b>{{ p.name }}</b> failed: {{ p.error }}{% endif %}
+  </div>
+{% endfor %}
 <div class="card"><div class="card-body"><table class="table table-hover align-middle mb-0">
 <thead><tr><th>Name</th><th>Format</th><th>Size</th><th>Columns</th><th>Source</th><th>Uploaded</th><th></th></tr></thead><tbody>
 {% for d in datasets %}
@@ -23,3 +41,4 @@
 {% else %}<tr><td colspan="7" class="text-center text-muted py-4">No datasets yet — upload one above.</td></tr>{% endfor %}
 </tbody></table></div></div>
 {% endblock %}
+{% block scripts %}{% if busy %}<script>setTimeout(() => location.reload(), 5000);</script>{% endif %}{% endblock %}

@@ -12,7 +12,7 @@
       <select name="task" id="task" class="form-select">
         {% for t in analytics %}<option value="{{ t }}" {{ 'selected' if t == selected_task }}>{{ TASK_INFO[t][0] }} — {{ TASK_INFO[t][1] }}</option>{% endfor %}
       </select></div>
-    <div class="col-md-3"><label class="form-label fw-semibold">3. Cluster size</label>
+    <div class="col-md-3"><label class="form-label fw-semibold">3. Parallel workers</label>
       <select name="cluster_size" class="form-select">{% for n in sizes %}<option value="{{ n }}" {{ 'selected' if n == 4 }}>{{ n }} worker{{ 's' if n > 1 }}</option>{% endfor %}</select></div>
   </div>
   <hr>

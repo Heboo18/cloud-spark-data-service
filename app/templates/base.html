@@ -17,7 +17,7 @@
     .table-sm td, .table-sm th { white-space:nowrap; }
     .table-wrap { max-height:420px; overflow:auto; }
     pre.log { background:#0f172a; color:#e2e8f0; padding:1rem; border-radius:.5rem; max-height:360px; font-size:.75rem; }
-    .badge-Scheduled { background:#64748b; } .badge-Running { background:#2563eb; }
+    .badge-Queued { background:#64748b; } .badge-Running { background:#2563eb; }
     .badge-Completed { background:#16a34a; } .badge-Failed { background:#dc2626; }
   </style>
 </head>
@@ -32,9 +32,9 @@
         <li class="nav-item"><a class="nav-link" href="{{ url_for('analyze') }}"><i class="bi bi-play-circle"></i> Run analysis</a></li>
         <li class="nav-item"><a class="nav-link" href="{{ url_for('jobs') }}"><i class="bi bi-list-task"></i> Jobs</a></li>
         <li class="nav-item"><a class="nav-link" href="{{ url_for('performance') }}"><i class="bi bi-speedometer2"></i> Performance</a></li>
-        <li class="nav-item"><a class="nav-link" href="{{ url_for('cluster') }}"><i class="bi bi-hdd-network"></i> Cluster</a></li>
+        <li class="nav-item"><a class="nav-link" href="{{ url_for('cluster') }}"><i class="bi bi-hdd-network"></i> Platform</a></li>
       </ul>
-      <span class="navbar-text small">{% if blob_enabled %}<i class="bi bi-cloud-check text-success"></i> Azure Blob storage{% else %}<i class="bi bi-hdd"></i> Local volume{% endif %}</span>
+      <span class="navbar-text small">{% if volume_enabled %}<i class="bi bi-cloud-check text-success"></i> Databricks · {{ VOLUME_ROOT }}{% else %}<i class="bi bi-hdd"></i> Local only{% endif %}</span>
     </div>
   </div>
 </nav>

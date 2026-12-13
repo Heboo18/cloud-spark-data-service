@@ -1,10 +1,9 @@
-"""Cloud-Based Parallel Data Processing Service - web application (Flask)."""
+"""Cloud-Based Parallel Data Processing Service - web application (Flask, runs as a Databricks App)."""
 import io
 import json
 import logging
 import os
-import shutil
-import urllib.request
+import threading
 import zipfile
 
 from flask import (Flask, abort, flash, jsonify, redirect, render_template, request,
@@ -14,7 +13,7 @@ from werkzeug.utils import secure_filename
 import runner
 import store
 import uploads
-from spark_jobs.common import path
+from common import path
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 
@@ -22,7 +21,6 @@ app = Flask(__name__)
 app.secret_key = os.environ.get("FLASK_SECRET", "change-me")
 app.config["MAX_CONTENT_LENGTH"] = int(os.environ.get("MAX_UPLOAD_MB", "1024")) * 1024 * 1024
 
-SPARK_MASTER_UI = os.environ.get("SPARK_MASTER_UI", "http://spark-master:8080")
 CLUSTER_SIZES = [1, 2, 4, 8]
 
 TASK_INFO = {
@@ -34,9 +32,28 @@ TASK_INFO = {
     "time_aggregation": ("Time-based aggregation", "Totals and trends per day/week/month/year"),
 }
 ANALYTICS = ["classification", "clustering", "fpgrowth", "time_aggregation"]
+PROCESSING = {}   # uploads being converted/stored in the background: key -> status dict
+
+
+def register_in_background(local_path, name, display_name, source):
+    """Conversion and upload to the volume can take minutes for big files (e.g. 1M-row Excel)."""
+    key = store.new_id("up")
+    PROCESSING[key] = {"name": display_name or name, "status": "processing", "started": store.now_iso()}
+
+    def work():
+        try:
+            ds = uploads.register_file(local_path, name, display_name, source=source)
+            PROCESSING[key].update(status="done", dataset_id=ds["id"])
+        except Exception as e:
+            logging.exception("upload processing failed")
+            PROCESSING[key].update(status="failed", error=str(e))
+            if os.path.exists(local_path):
+                os.remove(local_path)
+    threading.Thread(target=work, daemon=True).start()
+    return key
 
 store.ensure_dirs()
-store.blob.restore()
+store.volume.restore()
 runner.start()
 
 
@@ -65,22 +82,7 @@ def fmt_dt(v):
 
 @app.context_processor
 def inject():
-    return {"TASK_INFO": TASK_INFO, "blob_enabled": store.blob.enabled}
-
-
-def cluster_status():
-    try:
-        with urllib.request.urlopen(f"{SPARK_MASTER_UI}/json/", timeout=2) as r:
-            d = json.loads(r.read().decode())
-        return {"ok": True, "status": d.get("status"), "workers": d.get("aliveworkers", 0),
-                "cores": d.get("cores", 0), "cores_used": d.get("coresused", 0),
-                "memory_mb": d.get("memory", 0), "url": d.get("url"),
-                "active_apps": len(d.get("activeapps", [])),
-                "worker_list": [{"id": w.get("id"), "host": w.get("host"), "cores": w.get("cores"),
-                                 "memory": w.get("memory"), "state": w.get("state")}
-                                for w in d.get("workers", [])]}
-    except Exception as e:
-        return {"ok": False, "error": str(e), "workers": 0, "cores": 0}
+    return {"TASK_INFO": TASK_INFO, "volume_enabled": store.volume.enabled, "VOLUME_ROOT": store.VOLUME_ROOT}
 
 
 # ----------------------------------------------------------------------------
@@ -91,13 +93,13 @@ def index():
     jobs = store.list_jobs()
     counts = {s: sum(1 for j in jobs if j.get("status") == s) for s in store.STATUSES}
     return render_template("index.html", datasets=store.list_datasets(), jobs=jobs[:8],
-                           counts=counts, cluster=cluster_status(), queue=runner.queue_length())
+                           counts=counts, queue=runner.queue_length(),
+                           runner_ok=bool(runner.runner_job_id() and store.volume.enabled))
 
 
 @app.route("/cluster")
 def cluster():
-    return render_template("cluster.html", cluster=cluster_status(), spark_master=runner.SPARK_MASTER,
-                           partitions=runner.PARTITIONS, executor_memory=runner.EXECUTOR_MEMORY)
+    return render_template("cluster.html", p=runner.platform_status(), levels=runner.LEVELS)
 
 
 @app.route("/datasets", methods=["GET", "POST"])
@@ -110,16 +112,37 @@ def datasets():
         name = secure_filename(f.filename) or "upload"
         tmp = path("tmp", store.new_id("up") + "_" + name)
         f.save(tmp)
-        try:
-            ds = uploads.register_file(tmp, name, request.form.get("name") or None)
-        except Exception as e:
-            if os.path.exists(tmp):
-                os.remove(tmp)
-            flash(f"Upload failed: {e}", "danger")
+        if uploads.ext_of(name) not in uploads.ALLOWED:
+            os.remove(tmp)
+            flash(f"Unsupported file type '{name}'. Use CSV, JSON, Parquet, TXT, PDF, XLSX, ZIP or GZ.", "danger")
             return redirect(url_for("datasets"))
-        flash(f"Dataset '{ds['name']}' uploaded and stored. Run an inspection to see its statistics.", "success")
-        return redirect(url_for("dataset", ds_id=ds["id"]))
-    return render_template("datasets.html", datasets=store.list_datasets())
+        register_in_background(tmp, name, request.form.get("name") or None, "upload")
+        flash(f"'{name}' received. It is being converted and stored in the cloud volume — "
+              "it appears in the list below when ready (large files can take a few minutes).", "success")
+        return redirect(url_for("datasets"))
+    try:
+        incoming = store.volume.incoming()
+    except Exception:
+        incoming = []
+    recent = sorted(PROCESSING.values(), key=lambda p: p["started"], reverse=True)[:5]
+    return render_template("datasets.html", datasets=store.list_datasets(), incoming=incoming,
+                           processing=recent, busy=any(p["status"] == "processing" for p in recent))
+
+
+@app.route("/datasets/import", methods=["POST"])
+def dataset_import():
+    """Register a (large) file that was uploaded directly into the volume folder 'incoming/'."""
+    rel = request.form.get("rel", "")
+    if not rel.startswith("incoming/"):
+        abort(400)
+    try:
+        local = store.volume.download_file(rel, force=True)
+    except Exception as e:
+        flash(f"Import failed: {e}", "danger")
+        return redirect(url_for("datasets"))
+    register_in_background(local, os.path.basename(rel), request.form.get("name") or None, "volume upload")
+    flash(f"Importing '{rel}' — it appears in the list when ready.", "success")
+    return redirect(url_for("datasets"))
 
 
 @app.route("/datasets/<ds_id>")
@@ -145,7 +168,7 @@ def dataset_delete(ds_id):
 @app.route("/datasets/<ds_id>/download")
 def dataset_download(ds_id):
     ds = store.get_dataset(ds_id) or abort(404)
-    p = path(ds["path"])
+    p = store.ensure_dataset_local(ds)
     base = secure_filename(ds["name"]) or ds_id
     if os.path.isfile(p):
         return send_file(p, as_attachment=True, download_name=f"{base}.{p.rsplit('.', 1)[-1]}")
@@ -336,13 +359,13 @@ def performance_delete(bid):
     p = path("benchmarks", f"{bid}.json")
     if os.path.exists(p):
         os.remove(p)
-        store.blob.delete_prefix(p)
+    store.volume.delete(f"benchmarks/{bid}.json")
     return redirect(url_for("performance"))
 
 
 @app.route("/health")
 def health():
-    return {"ok": True, "blob": store.blob.enabled, "queue": runner.queue_length()}
+    return {"ok": True, "volume": store.volume.enabled, "runner_job": runner.RUNNER_JOB_ID, "queue": runner.queue_length()}
 
 
 @app.errorhandler(413)
@@ -352,4 +375,4 @@ def too_large(_):
 
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)), debug=False)
+    app.run(host="0.0.0.0", port=int(os.environ.get("DATABRICKS_APP_PORT", 8000)), debug=False, threaded=True)

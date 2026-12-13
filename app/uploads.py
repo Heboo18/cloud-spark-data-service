@@ -1,4 +1,6 @@
 """Upload handling: saves files, converts unsupported formats to CSV and reads the schema."""
+import csv
+import gzip
 import os
 import shutil
 import zipfile
@@ -6,11 +8,27 @@ import zipfile
 import pandas as pd
 
 import store
-from spark_jobs.common import clean_names, path
+from common import clean_names, path
 
 SPARK_FORMATS = {"csv": "csv", "json": "json", "jsonl": "json", "parquet": "parquet"}
-CONVERTIBLE = {"txt", "pdf", "xlsx", "xls"}
-ALLOWED = set(SPARK_FORMATS) | CONVERTIBLE | {"zip"}
+CONVERTIBLE = {"txt", "pdf", "xlsx", "xls", "data"}
+ALLOWED = set(SPARK_FORMATS) | CONVERTIBLE | {"zip", "gz"}
+
+# Column names of the UCI Covertype file (covtype.data has no header row)
+COVTYPE_COLS = (["Elevation", "Aspect", "Slope", "Horizontal_Distance_To_Hydrology",
+                 "Vertical_Distance_To_Hydrology", "Horizontal_Distance_To_Roadways", "Hillshade_9am",
+                 "Hillshade_Noon", "Hillshade_3pm", "Horizontal_Distance_To_Fire_Points"]
+                + [f"Wilderness_Area{i}" for i in range(1, 5)] + [f"Soil_Type{i}" for i in range(1, 41)]
+                + ["Cover_Type"])
+
+
+def detect_sep(file_path):
+    with open(file_path, "r", encoding="utf-8", errors="replace") as f:
+        sample = f.read(65536)
+    try:
+        return csv.Sniffer().sniff(sample, delimiters=",;\t|").delimiter
+    except csv.Error:
+        return ","
 
 
 def ext_of(filename):
@@ -25,7 +43,7 @@ def _pandas_type(dtype):
 def sniff_columns(file_path, fmt):
     """Read a small sample to list columns and approximate types (shown in forms)."""
     if fmt == "csv":
-        sample = pd.read_csv(file_path, nrows=1000, low_memory=False)
+        sample = pd.read_csv(file_path, nrows=1000, low_memory=False, sep=detect_sep(file_path))
     elif fmt == "json":
         try:
             sample = pd.read_json(file_path, lines=True, nrows=1000)
@@ -63,6 +81,16 @@ def _pdf_to_csv(src, dst):
     pd.DataFrame(rows).to_csv(dst, index=False)
 
 
+def _data_to_csv(src, dst, original_name=""):
+    """Headerless comma-separated .data files (UCI style)."""
+    df = pd.read_csv(src, header=None, low_memory=False)
+    if "covtype" in original_name.lower() and df.shape[1] == len(COVTYPE_COLS):
+        df.columns = COVTYPE_COLS
+    else:
+        df.columns = [f"c{i}" for i in range(df.shape[1])]
+    df.to_csv(dst, index=False)
+
+
 def _excel_to_csv(src, dst):
     sheets = pd.read_excel(src, sheet_name=None)
     df = pd.concat(sheets.values(), ignore_index=True)
@@ -81,7 +109,7 @@ def register_file(src_path, original_name, display_name=None, source="upload", m
     try:
         if ext == "zip":
             with zipfile.ZipFile(src_path) as z:
-                members = [m for m in z.namelist() if ext_of(m) in SPARK_FORMATS | {e: e for e in CONVERTIBLE}
+                members = [m for m in z.namelist() if ext_of(m) in (set(SPARK_FORMATS) | CONVERTIBLE | {"gz"})
                            and not m.startswith("__MACOSX")]
                 if not members:
                     raise ValueError("The ZIP file does not contain a supported data file.")
@@ -91,8 +119,16 @@ def register_file(src_path, original_name, display_name=None, source="upload", m
                     shutil.copyfileobj(fi, fo)
             if move:
                 os.remove(src_path)
-            return _finish(ds_id, folder, tmp, os.path.basename(inner), display_name or original_name, source,
-                           converted_from="zip")
+            src_path, original_name = tmp, os.path.basename(inner)
+            ext = ext_of(original_name)
+        if ext == "gz":
+            inner_name = original_name[:-3]
+            tmp = os.path.join(folder, "gunzipped." + ext_of(inner_name))
+            with gzip.open(src_path, "rb") as fi, open(tmp, "wb") as fo:
+                shutil.copyfileobj(fi, fo)
+            if move or src_path.startswith(folder):
+                os.remove(src_path)
+            src_path, original_name = tmp, inner_name
         return _finish(ds_id, folder, src_path, original_name, display_name, source, move=move,
                        converted_from=converted_from)
     except Exception:
@@ -104,7 +140,10 @@ def _finish(ds_id, folder, src_path, original_name, display_name, source, move=T
     ext = ext_of(original_name)
     if ext in CONVERTIBLE:
         dst = os.path.join(folder, "data.csv")
-        {"txt": _text_to_csv, "pdf": _pdf_to_csv, "xlsx": _excel_to_csv, "xls": _excel_to_csv}[ext](src_path, dst)
+        if ext == "data":
+            _data_to_csv(src_path, dst, original_name)
+        else:
+            {"txt": _text_to_csv, "pdf": _pdf_to_csv, "xlsx": _excel_to_csv, "xls": _excel_to_csv}[ext](src_path, dst)
         if move or src_path.startswith(folder):
             os.remove(src_path)
         fmt, rel, converted_from = "csv", os.path.join("datasets", ds_id, "data.csv"), ext
@@ -122,4 +161,6 @@ def _finish(ds_id, folder, src_path, original_name, display_name, source, move=T
         "size_bytes": store.dir_size(path(rel)), "created": store.now_iso(),
         "source": source, "converted_from": converted_from,
     }
-    return store.save_dataset(meta)
+    if fmt == "csv":
+        meta["sep"] = detect_sep(path(rel))
+    return store.save_dataset(meta, upload_data=True)

@@ -1,0 +1,10 @@
+command: ["gunicorn", "app:app", "--workers", "1", "--threads", "8", "--bind", "0.0.0.0:8000", "--timeout", "600"]
+env:
+  - name: RUNNER_JOB_ID
+    valueFrom: runner-job
+  - name: VOLUME_ROOT
+    value: /Volumes/workspace/default/spark_service
+  - name: DATA_ROOT
+    value: /tmp/spark_service_data
+  - name: MAX_UPLOAD_MB
+    value: "500"
