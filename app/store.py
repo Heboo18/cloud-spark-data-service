@@ -137,10 +137,6 @@ class VolumeStorage:
                 n += 1
         log.info("Restored %d files from %s", n, VOLUME_ROOT)
 
-    def incoming(self):
-        """Files placed by the user in the volume folder 'incoming/' (for large uploads)."""
-        return [f for f in self.list_files("incoming")]
-
 
 volume = VolumeStorage()
 

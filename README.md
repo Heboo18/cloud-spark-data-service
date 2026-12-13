@@ -20,12 +20,12 @@ Course: Cloud and Distributed Systems (SICT 4313) — Instructor: Dr. Rebhi S. B
 
 | Requirement | Implementation |
 |---|---|
-| Dataset upload and validation | Upload CSV / JSON / Parquet; TXT, PDF, XLSX, ZIP, GZ and headerless `.data` files are converted to CSV. Large files can be placed in the volume folder `incoming/` and imported. |
+| Dataset upload and validation | Upload CSV / JSON / Parquet; ZIP and Excel files are converted to CSV. |
 | Cloud storage and job execution | Every dataset is stored in `/Volumes/workspace/default/spark_service`. Each operation is submitted through the Databricks Jobs API to the job `spark-data-service-runner`, which reads the dataset from the volume with Spark and writes the outputs back to it. |
 | Job monitoring and history | Queued → Running → Completed / Failed, with submit, start and end times, duration, Spark processing time, error messages, the Databricks run link and the run log. |
-| Data preparation | Spark computes rows, columns, data types, missing values and percentages, zero counts, distinct counts, min / max / mean / std, duplicates and correlations (saved as CSV). Operations: drop or impute missing values (mean / median / mode), remove duplicates, min-max or z-score scaling, remove columns. The result is saved as a new Parquet dataset. |
-| 4 analytics tasks (Spark MLlib) | **Classification** (Random Forest / Logistic Regression), **Clustering** (K-Means with silhouette and elbow analysis), **FP-Growth** association rules, **Time-based aggregation** (day / week / month / year, growth and moving average). |
-| Performance evaluation | One click re-runs a job with 1, 2, 4 and 8 parallel workers, 3 times each; the app computes average time, speedup (T1/Tn) and efficiency (speedup/n), draws charts and exports CSV. |
+| Data preparation | Spark computes rows, columns, data types, missing values and percentages, distinct values, min / max / mean and duplicate rows (saved as CSV). Operations: remove or fill missing values, remove duplicate rows. The result is saved as a new Parquet dataset. |
+| 4 analytics tasks (Spark MLlib) | **Classification** (Random Forest), **Clustering** (K-Means), **FP-Growth** association rules, **Time-based aggregation** (totals per day / month / year). |
+| Performance evaluation | One click re-runs a job with 1, 2, 4 and 8 parallel workers, 3 times each; the app computes average time, speedup (T1/Tn) and efficiency (speedup/n), and draws charts. |
 
 ### Parallel workers on Databricks Free Edition
 

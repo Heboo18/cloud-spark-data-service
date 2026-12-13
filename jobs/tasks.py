@@ -1,553 +1,298 @@
-"""Spark/PySpark implementations of every job type offered by the service.
+"""PySpark code for the operations of the service.
 
-Each task function receives (spark, df, params, ctx) and returns a result dict:
-  {
-    "summary": str,                      # one-line human summary
-    "metrics": {name: value},            # key numbers shown as cards
-    "tables":  [{"title", "columns", "rows"}],
-    "charts":  [{"type", "title", "labels", "series":[{"name","data"}]}],
-    "files":   [file names written into ctx.out_dir],
-  }
+Every function gets the Spark DataFrame of the dataset and the parameters chosen by the
+user, and returns a dictionary with the results that the web app shows:
+    summary  - one sentence
+    metrics  - main numbers
+    tables   - list of tables  {title, columns, rows}
+    charts   - list of charts  {type, title, labels, series}
+The CSV files written into ctx.out_dir can be downloaded from the app.
 """
-import math
 import os
 
 import pandas as pd
-
 from pyspark.ml import Pipeline
-from pyspark.ml.classification import LogisticRegression, RandomForestClassifier
+from pyspark.ml.classification import RandomForestClassifier
 from pyspark.ml.clustering import KMeans
 from pyspark.ml.evaluation import ClusteringEvaluator, MulticlassClassificationEvaluator
-from pyspark.ml.feature import (Imputer, OneHotEncoder, PCA, StandardScaler,
-                                StringIndexer, VectorAssembler)
+from pyspark.ml.feature import StandardScaler, StringIndexer, VectorAssembler
 from pyspark.ml.fpm import FPGrowth
 from pyspark.sql import functions as F
 from pyspark.sql import types as T
 
 from common import clean_names
 
-NUMERIC = (T.ByteType, T.ShortType, T.IntegerType, T.LongType, T.FloatType,
-           T.DoubleType, T.DecimalType)
+NUMERIC_TYPES = (T.IntegerType, T.LongType, T.ShortType, T.FloatType, T.DoubleType, T.DecimalType)
 
 
-# ----------------------------------------------------------------------------
-# Loading
-# ----------------------------------------------------------------------------
-def load_dataset(spark, meta, data_root, replicate=1, partitions=None):
-    """Read a dataset from the Unity Catalog volume and spread it over `partitions` partitions."""
-    p = os.path.join(data_root, meta["path"])
-    fmt = meta["format"]
-    if fmt == "csv":
-        df = (spark.read.option("header", meta.get("header", True)).option("inferSchema", True)
-              .option("sep", meta.get("sep", ",")).option("escape", '"').csv(p))
-        if meta.get("column_names"):
-            df = df.toDF(*meta["column_names"])
-    elif fmt == "json":
-        df = spark.read.json(p)
-        if df.columns == ["_corrupt_record"]:
-            df = spark.read.option("multiLine", True).json(p)
-    elif fmt == "parquet":
-        df = spark.read.parquet(p)
-    else:
-        raise ValueError(f"Unsupported format: {fmt}")
-    df = df.toDF(*clean_names(df.columns))
-    replicate = int(replicate or 1)
-    if replicate > 1:
-        # Enlarges the data for scalability experiments (same rows repeated).
-        df = df.crossJoin(spark.range(replicate).withColumnRenamed("id", "_rep")).drop("_rep")
-    if partitions:
-        df = df.repartition(int(partitions))
-    return df
+def is_numeric(df, column):
+    return isinstance(df.schema[column].dataType, NUMERIC_TYPES)
 
 
-def is_numeric(df, c):
-    return isinstance(df.schema[c].dataType, NUMERIC)
-
-
-def _num(v, nd=4):
-    if v is None:
-        return None
+def rnd(value, digits=4):
+    """Round numbers for display (None stays None)."""
     try:
-        f = float(v)
+        return round(float(value), digits)
     except (TypeError, ValueError):
-        return str(v)
-    if math.isnan(f) or math.isinf(f):
-        return None
-    return round(f, nd)
+        return value
 
 
-def _is_seq(v):
-    return hasattr(v, "__len__") and not isinstance(v, (str, bytes, dict))
-
-
-def _rows(pdf, nd=4):
-    out = []
-    for rec in pdf.itertuples(index=False):
+def to_rows(pdf):
+    """pandas DataFrame -> list of rows that can be stored as JSON."""
+    rows = []
+    for record in pdf.itertuples(index=False):
         row = []
-        for v in rec:
-            if _is_seq(v):
-                row.append(", ".join(map(str, v)))
-            elif isinstance(v, (int, float)):
-                row.append(_num(v, nd))
-            elif v is None:
-                row.append(None)
-            else:
-                row.append(str(v))
-        out.append(row)
-    return out
+        for v in record:
+            if hasattr(v, "__len__") and not isinstance(v, str):
+                v = ", ".join(map(str, v))          # lists (e.g. FP-Growth items)
+            elif isinstance(v, float):
+                v = None if pd.isna(v) else round(v, 4)
+            elif v is not None and not isinstance(v, (int, str)):
+                v = str(v)
+            row.append(v)
+        rows.append(row)
+    return rows
 
 
-def _save_csv(pdf, ctx, name):
+def save_csv(pdf, ctx, name):
     pdf = pdf.copy()
     for c in pdf.columns:
-        if pdf[c].map(_is_seq).any():
-            pdf[c] = pdf[c].map(lambda v: "; ".join(map(str, v)) if _is_seq(v) else v)
+        pdf[c] = pdf[c].map(lambda v: "; ".join(map(str, v)) if hasattr(v, "__len__") and not isinstance(v, str) else v)
     pdf.to_csv(os.path.join(ctx.out_dir, name), index=False)
     ctx.files.append(name)
 
 
-def _require(params, *keys):
-    for k in keys:
-        if not params.get(k):
-            raise ValueError(f"Missing parameter: {k}")
-
-
-def _cols(params, key):
-    v = params.get(key) or []
-    if isinstance(v, str):
-        v = [x.strip() for x in v.split(",") if x.strip()]
-    return v
+# ----------------------------------------------------------------------------
+# Load the dataset from the cloud storage (Unity Catalog volume)
+# ----------------------------------------------------------------------------
+def load_dataset(spark, meta, data_root, partitions):
+    file_path = os.path.join(data_root, meta["path"])
+    if meta["format"] == "csv":
+        df = (spark.read.option("header", True).option("inferSchema", True)
+              .option("sep", meta.get("sep", ",")).option("escape", '"').csv(file_path))
+    elif meta["format"] == "json":
+        df = spark.read.json(file_path)
+    else:
+        df = spark.read.parquet(file_path)
+    df = df.toDF(*clean_names(df.columns))     # column names without spaces/special characters
+    # The number of partitions = number of parallel workers chosen by the user
+    return df.repartition(int(partitions))
 
 
 # ----------------------------------------------------------------------------
-# 1) Inspection: descriptive statistics before processing
+# 1) Inspection: data measures computed with Spark
 # ----------------------------------------------------------------------------
 def inspect(spark, df, params, ctx):
     n_rows = df.count()
-    cols = df.columns
-    num_cols = [c for c in cols if is_numeric(df, c)]
+    columns = df.columns
 
+    # one Spark aggregation that computes the measures of all columns
     exprs = []
-    for c in cols:
-        col = F.col(c)
-        if c in num_cols:
-            missing = F.sum(F.when(col.isNull() | F.isnan(col.cast("double")), 1).otherwise(0))
-            exprs += [missing.alias(f"{c}__miss"),
-                      F.sum(F.when(col == 0, 1).otherwise(0)).alias(f"{c}__zero"),
-                      F.min(col).alias(f"{c}__min"), F.max(col).alias(f"{c}__max"),
-                      F.mean(col).alias(f"{c}__mean"), F.stddev(col).alias(f"{c}__std")]
-        else:
-            missing = F.sum(F.when(col.isNull() | (F.trim(col.cast("string")) == ""), 1).otherwise(0))
-            exprs += [missing.alias(f"{c}__miss"),
-                      F.min(col.cast("string")).alias(f"{c}__min"),
-                      F.max(col.cast("string")).alias(f"{c}__max")]
-        exprs.append(F.approx_count_distinct(col).alias(f"{c}__distinct"))
-    agg = df.agg(*exprs).collect()[0].asDict()
+    for c in columns:
+        exprs.append(F.sum(F.when(F.col(c).isNull(), 1).otherwise(0)).alias(f"{c}__missing"))
+        exprs.append(F.approx_count_distinct(c).alias(f"{c}__distinct"))
+        if is_numeric(df, c):
+            exprs += [F.min(c).alias(f"{c}__min"), F.max(c).alias(f"{c}__max"), F.mean(c).alias(f"{c}__mean")]
+    stats = df.agg(*exprs).collect()[0].asDict()
+    duplicates = n_rows - df.dropDuplicates().count()
 
-    n_distinct_rows = df.dropDuplicates().count()
-    rows, total_missing = [], 0
-    for c in cols:
-        miss = int(agg.get(f"{c}__miss") or 0)
-        total_missing += miss
-        rows.append([
-            c, df.schema[c].dataType.simpleString(), miss,
-            _num(100.0 * miss / n_rows if n_rows else 0, 2),
-            int(agg.get(f"{c}__zero") or 0) if c in num_cols else None,
-            int(agg.get(f"{c}__distinct") or 0),
-            _num(agg.get(f"{c}__min")), _num(agg.get(f"{c}__max")),
-            _num(agg.get(f"{c}__mean")) if c in num_cols else None,
-            _num(agg.get(f"{c}__std")) if c in num_cols else None,
-        ])
+    rows = []
+    total_missing = 0
+    for c in columns:
+        missing = int(stats[f"{c}__missing"] or 0)
+        total_missing += missing
+        rows.append([c, df.schema[c].dataType.simpleString(), missing,
+                     rnd(100 * missing / n_rows if n_rows else 0, 2), int(stats[f"{c}__distinct"] or 0),
+                     rnd(stats.get(f"{c}__min")), rnd(stats.get(f"{c}__max")), rnd(stats.get(f"{c}__mean"))])
+    table = pd.DataFrame(rows, columns=["Column", "Type", "Missing", "Missing %", "Distinct",
+                                        "Min", "Max", "Mean"])
+    save_csv(table, ctx, "data_measures.csv")
 
-    tables = [{
-        "title": "Column statistics",
-        "columns": ["Column", "Type", "Missing", "Missing %", "Zeros", "Distinct (approx)",
-                    "Min", "Max", "Mean", "Std dev"],
-        "rows": rows,
-    }]
-    charts = [{
-        "type": "bar", "title": "Missing values per column",
-        "labels": cols, "series": [{"name": "Missing", "data": [r[2] for r in rows]}],
-    }]
-
-    # Correlation between numeric features (limited to keep the matrix readable)
-    corr_cols = num_cols[:12]
-    if len(corr_cols) >= 2:
-        pairs = [(a, b) for i, a in enumerate(corr_cols) for b in corr_cols[i + 1:]]
-        cr = df.agg(*[F.corr(F.col(a).cast("double"), F.col(b).cast("double")).alias(f"{a}__{b}")
-                      for a, b in pairs]).collect()[0].asDict()
-        m = {c: {c: 1.0} for c in corr_cols}
-        for a, b in pairs:
-            m[a][b] = m[b][a] = cr.get(f"{a}__{b}")
-        tables.append({
-            "title": "Pearson correlation (numeric columns)",
-            "columns": [""] + corr_cols,
-            "rows": [[a] + [_num(m[a][b], 3) for b in corr_cols] for a in corr_cols],
-        })
-
-    preview = df.limit(20).toPandas()
-    tables.append({"title": "Preview (first 20 rows)", "columns": list(preview.columns),
-                   "rows": _rows(preview)})
-    _save_csv(pd.DataFrame(rows, columns=tables[0]["columns"]), ctx, "column_statistics.csv")
-
+    preview = df.limit(10).toPandas()
     return {
-        "summary": f"{n_rows:,} rows × {len(cols)} columns, {total_missing:,} missing cells, "
-                   f"{n_rows - n_distinct_rows:,} duplicate rows.",
-        "metrics": {"Rows": n_rows, "Columns": len(cols), "Numeric columns": len(num_cols),
-                    "Missing cells": total_missing, "Duplicate rows": n_rows - n_distinct_rows,
-                    "File size (MB)": _num(ctx.dataset.get("size_bytes", 0) / 1e6, 2)},
-        "tables": tables, "charts": charts,
+        "summary": f"{n_rows:,} rows, {len(columns)} columns, {total_missing:,} missing values, "
+                   f"{duplicates:,} duplicate rows.",
+        "metrics": {"Rows": n_rows, "Columns": len(columns), "Missing values": total_missing,
+                    "Duplicate rows": duplicates,
+                    "Size (MB)": rnd(ctx.dataset.get("size_bytes", 0) / 1e6, 2)},
+        "tables": [{"title": "Measures of each column", "columns": list(table.columns), "rows": to_rows(table)},
+                   {"title": "First 10 rows", "columns": list(preview.columns), "rows": to_rows(preview)}],
+        "charts": [{"type": "bar", "title": "Missing values per column", "labels": columns,
+                    "series": [{"name": "Missing", "data": [r[2] for r in rows]}]}],
     }
 
 
 # ----------------------------------------------------------------------------
-# 2) Preparation: missing values, duplicates, scaling, column removal
+# 2) Preparation: missing values and duplicate rows
 # ----------------------------------------------------------------------------
 def prepare(spark, df, params, ctx):
-    drop_cols = [c for c in _cols(params, "drop_columns") if c in df.columns]
-    missing = params.get("missing", "none")       # none | drop | mean | median | mode
-    dedup = bool(params.get("dedup"))
-    scale = params.get("scale", "none")           # none | minmax | standard
-    keep_unscaled = set(_cols(params, "scale_exclude"))
-
-    steps = []
-    rows_before = df.count()
-    if drop_cols:
-        df = df.drop(*drop_cols)
-        steps.append(["Drop columns", ", ".join(drop_cols), rows_before, rows_before])
-
-    num_cols = [c for c in df.columns if is_numeric(df, c)]
-    str_cols = [c for c in df.columns if c not in num_cols]
-
-    def null_count(d):
-        e = [F.sum(F.when(F.col(c).isNull() | (F.isnan(F.col(c).cast("double")) if c in num_cols else F.lit(False)), 1)
-                   .otherwise(0)).alias(c) for c in d.columns]
-        r = d.agg(*e).collect()[0].asDict()
-        return int(sum(v or 0 for v in r.values()))
-
-    nulls_before = null_count(df)
-    n = df.count()
-    if missing == "drop":
-        df = df.dropna()
-        n2 = df.count()
-        steps.append(["Drop rows with missing values", f"{nulls_before:,} missing cells", n, n2])
-    elif missing in ("mean", "median", "mode"):
-        if num_cols:
-            df = df.select(*[F.col(c).cast("double").alias(c) if c in num_cols else F.col(c) for c in df.columns])
-            imp = Imputer(inputCols=num_cols, outputCols=num_cols, strategy=missing)
-            df = imp.fit(df).transform(df)
-        fills = {}
-        for c in str_cols:
-            top = (df.where(F.col(c).isNotNull()).groupBy(c).count()
-                   .orderBy(F.desc("count")).limit(1).collect())
-            if top:
-                fills[c] = str(top[0][0])
-        if fills:
-            df = df.fillna(fills)
-        n2 = df.count()
-        steps.append([f"Impute missing values ({missing}; text columns: most frequent value)",
-                      f"{nulls_before:,} missing cells", n, n2])
-    nulls_after = null_count(df)
-
-    if dedup:
-        n = df.count()
-        df = df.dropDuplicates()
-        n2 = df.count()
-        steps.append(["Remove duplicate rows", f"{n - n2:,} duplicates removed", n, n2])
-
-    if scale in ("minmax", "standard"):
-        sc = [c for c in df.columns if is_numeric(df, c) and c not in keep_unscaled]
-        if sc:
-            st = df.agg(*[F.min(c).alias(f"{c}__mn") for c in sc], *[F.max(c).alias(f"{c}__mx") for c in sc],
-                        *[F.mean(c).alias(f"{c}__mu") for c in sc], *[F.stddev(c).alias(f"{c}__sd") for c in sc]
-                        ).collect()[0].asDict()
-            out = []
-            for c in df.columns:
-                if c not in sc:
-                    out.append(F.col(c))
-                    continue
-                if scale == "minmax":
-                    lo, hi = st[f"{c}__mn"], st[f"{c}__mx"]
-                    rng = (hi - lo) if (hi is not None and lo is not None and hi != lo) else 1.0
-                    out.append(((F.col(c) - F.lit(lo or 0)) / F.lit(rng)).alias(c))
-                else:
-                    mu, sd = st[f"{c}__mu"] or 0.0, st[f"{c}__sd"] or 1.0
-                    out.append(((F.col(c) - F.lit(mu)) / F.lit(sd if sd else 1.0)).alias(c))
-            df = df.select(*out)
-            n = df.count()
-            steps.append([f"Scale numeric columns ({scale})", f"{len(sc)} columns", n, n])
-
-    if not steps:
+    missing_option = params.get("missing", "none")     # none | drop | fill
+    remove_duplicates = bool(params.get("dedup"))
+    if missing_option == "none" and not remove_duplicates:
         raise ValueError("Choose at least one preparation operation.")
 
-    out_rel = os.path.join("datasets", ctx.new_dataset_id, "data")
-    out_abs = os.path.join(ctx.data_root, out_rel)
-    df.write.mode("overwrite").parquet(out_abs)
-    final = spark.read.parquet(out_abs)
-    rows_after = final.count()
-    ctx.new_dataset = {
-        "path": out_rel, "format": "parquet",
-        "columns": [{"name": f.name, "type": f.dataType.simpleString()} for f in final.schema.fields],
-        "rows": rows_after,
-    }
-    preview = final.limit(20).toPandas()
+    rows_before = df.count()
+    steps = []
+
+    if missing_option == "drop":
+        n = df.count()
+        df = df.dropna()
+        steps.append(["Remove rows with missing values", n, df.count()])
+    elif missing_option == "fill":
+        # numbers -> column mean, text -> most frequent value
+        fill_values = {}
+        for c in df.columns:
+            if is_numeric(df, c):
+                mean = df.agg(F.mean(c)).collect()[0][0]
+                if mean is not None:
+                    fill_values[c] = float(mean) if isinstance(df.schema[c].dataType, (T.FloatType, T.DoubleType)) else int(round(mean))
+            elif isinstance(df.schema[c].dataType, T.StringType):
+                top = df.where(F.col(c).isNotNull()).groupBy(c).count().orderBy(F.desc("count")).first()
+                if top:
+                    fill_values[c] = top[0]
+        n = df.count()
+        df = df.fillna(fill_values)
+        steps.append(["Fill missing values (mean / most frequent)", n, df.count()])
+
+    if remove_duplicates:
+        n = df.count()
+        df = df.dropDuplicates()
+        steps.append(["Remove duplicate rows", n, df.count()])
+
+    # save the prepared data as a new Parquet dataset in the volume
+    out_path = os.path.join("datasets", ctx.new_dataset_id, "data")
+    df.write.mode("overwrite").parquet(os.path.join(ctx.data_root, out_path))
+    prepared = spark.read.parquet(os.path.join(ctx.data_root, out_path))
+    rows_after = prepared.count()
+    missing_after = prepared.agg(*[F.sum(F.when(F.col(c).isNull(), 1).otherwise(0)) for c in prepared.columns]
+                                 ).collect()[0]
+    ctx.new_dataset = {"path": out_path, "format": "parquet", "rows": rows_after,
+                       "columns": [{"name": f.name, "type": f.dataType.simpleString()} for f in prepared.schema.fields]}
     return {
-        "summary": f"Prepared dataset saved as Parquet: {rows_before:,} → {rows_after:,} rows, "
-                   f"missing cells {nulls_before:,} → {nulls_after:,}.",
+        "summary": f"Prepared data saved as a new dataset: {rows_before:,} rows before, {rows_after:,} rows after.",
         "metrics": {"Rows before": rows_before, "Rows after": rows_after,
-                    "Missing before": nulls_before, "Missing after": nulls_after,
-                    "Columns after": len(final.columns)},
-        "tables": [{"title": "Preparation steps and their effect",
-                    "columns": ["Operation", "Details", "Rows before", "Rows after"], "rows": steps},
-                   {"title": "Preview of prepared data", "columns": list(preview.columns),
-                    "rows": _rows(preview)}],
-        "charts": [{"type": "bar", "title": "Rows and missing cells before/after",
-                    "labels": ["Rows", "Missing cells"],
-                    "series": [{"name": "Before", "data": [rows_before, nulls_before]},
-                               {"name": "After", "data": [rows_after, nulls_after]}]}],
+                    "Missing values after": int(sum(v or 0 for v in missing_after))},
+        "tables": [{"title": "Operations", "columns": ["Operation", "Rows before", "Rows after"], "rows": steps}],
+        "charts": [{"type": "bar", "title": "Rows before and after", "labels": ["Before", "After"],
+                    "series": [{"name": "Rows", "data": [rows_before, rows_after]}]}],
     }
 
 
 # ----------------------------------------------------------------------------
-# Feature pipeline shared by the ML tasks
-# ----------------------------------------------------------------------------
-def _feature_stages(df, feature_cols, out="features"):
-    stages, inputs = [], []
-    for c in feature_cols:
-        if is_numeric(df, c):
-            inputs.append(c)
-        else:
-            stages += [StringIndexer(inputCol=c, outputCol=f"{c}__idx", handleInvalid="keep"),
-                       OneHotEncoder(inputCols=[f"{c}__idx"], outputCols=[f"{c}__ohe"], handleInvalid="keep")]
-            inputs.append(f"{c}__ohe")
-    stages.append(VectorAssembler(inputCols=inputs, outputCol=out, handleInvalid="skip"))
-    return stages
-
-
-def _vector_names(df, col, size):
-    attrs = df.schema[col].metadata.get("ml_attr", {}).get("attrs", {})
-    names = {}
-    for group in attrs.values():
-        for a in group:
-            names[a["idx"]] = a["name"]
-    return [names.get(i, f"f{i}") for i in range(size)]
-
-
-# ----------------------------------------------------------------------------
-# 3) Classification (supervised)
+# 3) Classification (supervised learning) with Random Forest
 # ----------------------------------------------------------------------------
 def classification(spark, df, params, ctx):
-    _require(params, "label_col", "feature_cols")
     label = params["label_col"]
-    feats = [c for c in _cols(params, "feature_cols") if c != label]
-    algo = params.get("algorithm", "random_forest")
-    test_ratio = float(params.get("test_ratio", 0.2))
-    seed = int(params.get("seed", 42))
+    features = [c for c in params["feature_cols"] if c != label and is_numeric(df, c)]
+    if not features:
+        raise ValueError("Choose at least one numeric feature column.")
 
-    df = df.select(label, *feats).dropna(subset=[label])
-    df = df.withColumn(label, F.col(label).cast("string"))
-    stages = [StringIndexer(inputCol=label, outputCol="label", handleInvalid="skip")]
-    stages += _feature_stages(df, feats, "raw_features")
-    if algo == "logistic_regression":
-        stages += [StandardScaler(inputCol="raw_features", outputCol="features"),
-                   LogisticRegression(featuresCol="features", labelCol="label",
-                                      maxIter=int(params.get("max_iter", 50)), regParam=0.01)]
-    else:
-        stages += [RandomForestClassifier(featuresCol="raw_features", labelCol="label",
-                                          numTrees=int(params.get("num_trees", 30)),
-                                          maxDepth=int(params.get("max_depth", 10)), seed=seed)]
+    data = df.select(label, *features).dropna()
+    data = data.withColumn(label, F.col(label).cast("string"))
+    train, test = data.randomSplit([0.8, 0.2], seed=42)
 
-    train, test = df.randomSplit([1 - test_ratio, test_ratio], seed=seed)
-    model = Pipeline(stages=stages).fit(train)
-    pred = model.transform(test)
+    pipeline = Pipeline(stages=[
+        StringIndexer(inputCol=label, outputCol="label", handleInvalid="skip"),
+        VectorAssembler(inputCols=features, outputCol="features"),
+        RandomForestClassifier(featuresCol="features", labelCol="label",
+                               numTrees=int(params.get("num_trees", 20)), maxDepth=10, seed=42),
+    ])
+    model = pipeline.fit(train)
+    predictions = model.transform(test)
 
-    ev = MulticlassClassificationEvaluator(labelCol="label", predictionCol="prediction")
-    m = {k: ev.evaluate(pred, {ev.metricName: k})
-         for k in ("accuracy", "f1", "weightedPrecision", "weightedRecall")}
-    n_train, n_test = train.count(), pred.count()
+    evaluator = MulticlassClassificationEvaluator(labelCol="label", predictionCol="prediction")
+    accuracy = evaluator.evaluate(predictions, {evaluator.metricName: "accuracy"})
+    f1 = evaluator.evaluate(predictions, {evaluator.metricName: "f1"})
 
-    labels = model.stages[0].labels
-    cm = pred.groupBy("label", "prediction").count().collect()
-    k = len(labels)
-    mat = [[0] * k for _ in range(k)]
-    for r in cm:
-        i, j = int(r["label"]), int(r["prediction"])
-        if i < k and j < k:
-            mat[i][j] = r["count"]
-    per_class = []
-    for i, name in enumerate(labels):
-        tp = mat[i][i]
-        prec = tp / sum(mat[r][i] for r in range(k)) if sum(mat[r][i] for r in range(k)) else 0
-        rec = tp / sum(mat[i]) if sum(mat[i]) else 0
-        f1 = 2 * prec * rec / (prec + rec) if prec + rec else 0
-        per_class.append([name, sum(mat[i]), _num(prec), _num(rec), _num(f1)])
+    # confusion matrix
+    classes = model.stages[0].labels
+    counts = predictions.groupBy("label", "prediction").count().collect()
+    matrix = [[0] * len(classes) for _ in classes]
+    for r in counts:
+        matrix[int(r["label"])][int(r["prediction"])] = r["count"]
 
-    tables = [
-        {"title": "Per-class results (test set)",
-         "columns": ["Class", "Support", "Precision", "Recall", "F1"], "rows": per_class},
-        {"title": "Confusion matrix (rows = actual, columns = predicted)",
-         "columns": ["Actual \\ Predicted"] + labels,
-         "rows": [[labels[i]] + mat[i] for i in range(k)]},
-    ]
-    charts = []
-    clf = model.stages[-1]
-    names = _vector_names(pred, "raw_features", clf.numFeatures)
-    if algo == "random_forest":
-        imp = list(clf.featureImportances.toArray())
-        top = sorted(zip(names, imp), key=lambda t: -t[1])[:15]
-        charts.append({"type": "bar", "title": "Top feature importances (Random Forest)",
-                       "labels": [t[0] for t in top], "series": [{"name": "Importance", "data": [_num(t[1]) for t in top]}]})
-        tables.append({"title": "Feature importances", "columns": ["Feature", "Importance"],
-                       "rows": [[t[0], _num(t[1])] for t in top]})
-    elif clf.numClasses == 2:
-        coef = list(clf.coefficients.toArray())
-        top = sorted(zip(names, coef), key=lambda t: -abs(t[1]))[:15]
-        charts.append({"type": "bar", "title": "Largest coefficients (Logistic Regression, scaled features)",
-                       "labels": [t[0] for t in top], "series": [{"name": "Coefficient", "data": [_num(t[1]) for t in top]}]})
+    importances = sorted(zip(features, model.stages[-1].featureImportances.toArray()), key=lambda t: -t[1])[:10]
+    sample = predictions.select(label, F.col("prediction").cast("int").alias("predicted_index")).limit(200).toPandas()
+    sample["predicted_class"] = sample["predicted_index"].map(lambda i: classes[i])
+    save_csv(sample.drop(columns=["predicted_index"]), ctx, "predictions.csv")
 
-    sample = (pred.select(*[F.col(c) for c in [label] + feats[:8]],
-                          F.col("prediction").cast("int").alias("predicted_index"))
-              .limit(500).toPandas())
-    sample["predicted_label"] = sample["predicted_index"].map(lambda i: labels[i] if 0 <= i < k else None)
-    _save_csv(sample.drop(columns=["predicted_index"]), ctx, "predictions_sample.csv")
-    algo_name = "Random Forest" if algo == "random_forest" else "Logistic Regression"
     return {
-        "summary": f"{algo_name} predicting '{label}' from {len(feats)} features: "
-                   f"accuracy {m['accuracy']:.3f}, F1 {m['f1']:.3f} on {n_test:,} test rows.",
-        "metrics": {"Algorithm": algo_name, "Accuracy": _num(m["accuracy"]), "F1 (weighted)": _num(m["f1"]),
-                    "Precision (weighted)": _num(m["weightedPrecision"]),
-                    "Recall (weighted)": _num(m["weightedRecall"]),
-                    "Train rows": n_train, "Test rows": n_test, "Classes": k},
-        "tables": tables, "charts": charts,
+        "summary": f"Random Forest predicts '{label}' with accuracy {accuracy:.3f} on the test data.",
+        "metrics": {"Accuracy": rnd(accuracy), "F1 score": rnd(f1), "Train rows": train.count(),
+                    "Test rows": test.count(), "Classes": len(classes)},
+        "tables": [{"title": "Confusion matrix (rows = actual, columns = predicted)",
+                    "columns": ["Actual \\ Predicted"] + classes,
+                    "rows": [[classes[i]] + matrix[i] for i in range(len(classes))]}],
+        "charts": [{"type": "bar", "title": "Top 10 important features",
+                    "labels": [t[0] for t in importances],
+                    "series": [{"name": "Importance", "data": [rnd(t[1]) for t in importances]}]}],
     }
 
 
-def _training_cost(model):
-    try:
-        return model.summary.trainingCost
-    except Exception:
-        return None
-
-
 # ----------------------------------------------------------------------------
-# 4) Clustering (unsupervised) with K-Means
+# 4) Clustering (unsupervised learning) with K-Means
 # ----------------------------------------------------------------------------
 def clustering(spark, df, params, ctx):
-    _require(params, "feature_cols")
-    feats = [c for c in _cols(params, "feature_cols") if is_numeric(df, c)]
-    if len(feats) < 2:
-        raise ValueError("K-Means needs at least two numeric feature columns.")
+    features = [c for c in params["feature_cols"] if is_numeric(df, c)]
+    if len(features) < 2:
+        raise ValueError("K-Means needs at least two numeric columns.")
     k = int(params.get("k", 4))
-    seed = int(params.get("seed", 42))
-    evaluate_k = bool(params.get("evaluate_k"))
 
-    df = df.select(*feats).dropna()
-    prep = Pipeline(stages=[VectorAssembler(inputCols=feats, outputCol="raw", handleInvalid="skip"),
-                            StandardScaler(inputCol="raw", outputCol="features", withMean=True, withStd=True)]
-                    ).fit(df)
-    data = prep.transform(df)
-    n = data.count()
-    ev = ClusteringEvaluator(featuresCol="features")
+    data = df.select(*features).dropna()
+    data = VectorAssembler(inputCols=features, outputCol="raw").transform(data)
+    data = StandardScaler(inputCol="raw", outputCol="features", withMean=True, withStd=True).fit(data).transform(data)
 
-    charts, tables = [], []
-    if evaluate_k:
-        ks, sil, cost = list(range(2, 9)), [], []
-        for kk in ks:
-            mdl = KMeans(k=kk, seed=seed, featuresCol="features").fit(data)
-            sil.append(_num(ev.evaluate(mdl.transform(data))))
-            cost.append(_num(_training_cost(mdl), 1))
-        charts.append({"type": "line", "title": "Silhouette score by k (higher is better)",
-                       "labels": ks, "series": [{"name": "Silhouette", "data": sil}]})
-        charts.append({"type": "line", "title": "Within-cluster cost by k (elbow method)",
-                       "labels": ks, "series": [{"name": "Cost", "data": cost}]})
-        tables.append({"title": "Choosing k", "columns": ["k", "Silhouette", "Within-cluster cost"],
-                       "rows": [[ks[i], sil[i], cost[i]] for i in range(len(ks))]})
+    model = KMeans(k=k, seed=42, featuresCol="features").fit(data)
+    clustered = model.transform(data)
+    silhouette = ClusteringEvaluator(featuresCol="features").evaluate(clustered)
 
-    model = KMeans(k=k, seed=seed, featuresCol="features", maxIter=int(params.get("max_iter", 30))).fit(data)
-    out = model.transform(data)
-    silhouette = ev.evaluate(out)
+    profile = (clustered.groupBy("prediction").agg(F.count("*").alias("size"), *[F.avg(c).alias(c) for c in features])
+               .orderBy("prediction").toPandas().rename(columns={"prediction": "cluster"}))
+    save_csv(profile, ctx, "clusters.csv")
 
-    prof = (out.groupBy("prediction").agg(F.count("*").alias("size"), *[F.avg(c).alias(c) for c in feats])
-            .orderBy("prediction").toPandas())
-    tables.append({"title": "Cluster profiles (mean of each feature, original units)",
-                   "columns": ["Cluster", "Size"] + feats,
-                   "rows": [[int(r["prediction"]), int(r["size"])] + [_num(r[c], 3) for c in feats]
-                            for _, r in prof.iterrows()]})
-    charts.append({"type": "bar", "title": "Cluster sizes",
-                   "labels": [f"Cluster {int(c)}" for c in prof["prediction"]],
-                   "series": [{"name": "Rows", "data": [int(s) for s in prof["size"]]}]})
-
-    # 2-D projection for a scatter plot
-    pca = PCA(k=2, inputCol="features", outputCol="pc").fit(out)
-    frac = min(1.0, 600.0 / max(n, 1))
-    pts = (pca.transform(out.sample(False, frac, seed)).select("prediction", "pc").limit(600).collect())
-    series = {}
-    for r in pts:
-        series.setdefault(int(r["prediction"]), []).append({"x": _num(r["pc"][0], 3), "y": _num(r["pc"][1], 3)})
-    charts.append({"type": "scatter", "title": "Clusters projected on 2 principal components (sample)",
-                   "series": [{"name": f"Cluster {c}", "data": series[c]} for c in sorted(series)]})
-
-    _save_csv(prof.rename(columns={"prediction": "cluster"}), ctx, "cluster_profiles.csv")
-    _save_csv(out.select(*feats, F.col("prediction").alias("cluster")).limit(2000).toPandas(), ctx,
-              "cluster_assignments_sample.csv")
     return {
-        "summary": f"K-Means with k={k} on {len(feats)} standardized features over {n:,} rows: "
-                   f"silhouette {silhouette:.3f}.",
-        "metrics": {"k": k, "Rows clustered": n, "Silhouette": _num(silhouette),
-                    "Within-cluster cost": _num(_training_cost(model), 1), "Features": len(feats)},
-        "tables": tables, "charts": charts,
+        "summary": f"K-Means divided the data into {k} clusters (silhouette score {silhouette:.3f}).",
+        "metrics": {"Clusters (k)": k, "Rows": int(profile["size"].sum()), "Silhouette": rnd(silhouette)},
+        "tables": [{"title": "Size and average values of each cluster", "columns": list(profile.columns),
+                    "rows": to_rows(profile)}],
+        "charts": [{"type": "bar", "title": "Number of rows in each cluster",
+                    "labels": [f"Cluster {c}" for c in profile["cluster"]],
+                    "series": [{"name": "Rows", "data": [int(s) for s in profile["size"]]}]}],
     }
 
 
 # ----------------------------------------------------------------------------
-# 5) Frequent itemsets and association rules with FP-Growth
+# 5) Association rules with FP-Growth
 # ----------------------------------------------------------------------------
 def fpgrowth(spark, df, params, ctx):
+    transaction, item = params["transaction_col"], params["item_col"]
     min_support = float(params.get("min_support", 0.02))
-    min_conf = float(params.get("min_confidence", 0.3))
-    if params.get("items_col"):
-        sep = params.get("separator") or ","
-        baskets = (df.select(F.split(F.col(params["items_col"]).cast("string"), sep).alias("items"))
-                   .select(F.array_distinct(F.expr("filter(transform(items, x -> trim(x)), x -> x != '')")).alias("items")))
-    else:
-        _require(params, "transaction_col", "item_col")
-        t, i = params["transaction_col"], params["item_col"]
-        d = df.select(F.col(t).cast("string").alias("t"), F.trim(F.col(i).cast("string")).alias("i")).dropna()
-        d = d.where(F.col("i") != "")
-        baskets = d.groupBy("t").agg(F.collect_set("i").alias("items"))
-    baskets = baskets.where(F.size("items") > 0)
+    min_confidence = float(params.get("min_confidence", 0.3))
+
+    # one basket (list of distinct items) per transaction
+    baskets = (df.select(F.col(transaction).cast("string").alias("t"), F.trim(F.col(item).cast("string")).alias("i"))
+               .dropna().where(F.col("i") != "")
+               .groupBy("t").agg(F.collect_set("i").alias("items")))
     n_baskets = baskets.count()
 
-    model = FPGrowth(itemsCol="items", minSupport=min_support, minConfidence=min_conf).fit(baskets)
-    items = model.freqItemsets
-    n_items = items.count()
-    top_items = (items.withColumn("size", F.size("items")).orderBy(F.desc("freq")).limit(50).toPandas())
-    top_items["support"] = top_items["freq"] / n_baskets
-    rules = model.associationRules
-    n_rules = rules.count()
-    top_rules = rules.orderBy(F.desc("lift"), F.desc("confidence")).limit(50).toPandas()
+    model = FPGrowth(itemsCol="items", minSupport=min_support, minConfidence=min_confidence).fit(baskets)
+    itemsets = model.freqItemsets.orderBy(F.desc("freq")).limit(20).toPandas()
+    rules = model.associationRules.orderBy(F.desc("confidence")).limit(20).toPandas()
+    save_csv(itemsets, ctx, "frequent_itemsets.csv")
+    save_csv(rules, ctx, "association_rules.csv")
 
-    single = top_items[top_items["size"] == 1].head(15)
-    charts = [{"type": "bar", "title": "Most frequent single items (support)",
-               "labels": [", ".join(x) for x in single["items"]],
-               "series": [{"name": "Support", "data": [_num(s) for s in single["support"]]}]}]
-    tables = [
-        {"title": "Top frequent itemsets", "columns": ["Items", "Size", "Frequency", "Support"],
-         "rows": [[", ".join(r["items"]), int(r["size"]), int(r["freq"]), _num(r["support"])]
-                  for _, r in top_items.iterrows()]},
-        {"title": "Top association rules (by lift)",
-         "columns": ["If (antecedent)", "Then (consequent)", "Confidence", "Lift", "Support"],
-         "rows": [[", ".join(r["antecedent"]), ", ".join(r["consequent"]), _num(r["confidence"]),
-                   _num(r["lift"]), _num(r.get("support"))] for _, r in top_rules.iterrows()]},
-    ]
-    _save_csv(top_items, ctx, "frequent_itemsets.csv")
-    _save_csv(top_rules, ctx, "association_rules.csv")
+    singles = itemsets[itemsets["items"].map(len) == 1].head(10)
     return {
-        "summary": f"FP-Growth on {n_baskets:,} transactions found {n_items:,} frequent itemsets and "
-                   f"{n_rules:,} rules (min support {min_support}, min confidence {min_conf}).",
-        "metrics": {"Transactions": n_baskets, "Frequent itemsets": n_items, "Rules": n_rules,
-                    "Min support": min_support, "Min confidence": min_conf},
-        "tables": tables, "charts": charts,
+        "summary": f"FP-Growth on {n_baskets:,} transactions: showing the 20 most frequent itemsets and rules.",
+        "metrics": {"Transactions": n_baskets, "Min support": min_support, "Min confidence": min_confidence,
+                    "Rules found": len(rules)},
+        "tables": [{"title": "Most frequent itemsets", "columns": ["Items", "Frequency"],
+                    "rows": to_rows(itemsets[["items", "freq"]])},
+                   {"title": "Association rules", "columns": ["If", "Then", "Confidence", "Lift"],
+                    "rows": to_rows(rules[["antecedent", "consequent", "confidence", "lift"]])}],
+        "charts": [{"type": "bar", "title": "Most frequent items",
+                    "labels": [", ".join(x) for x in singles["items"]],
+                    "series": [{"name": "Frequency", "data": [int(f) for f in singles["freq"]]}]}],
     }
 
 
@@ -555,68 +300,31 @@ def fpgrowth(spark, df, params, ctx):
 # 6) Time-based aggregation
 # ----------------------------------------------------------------------------
 def time_aggregation(spark, df, params, ctx):
-    _require(params, "date_col")
-    dcol = params["date_col"]
-    vcol = params.get("value_col") or None
-    gcol = params.get("group_col") or None
-    gran = params.get("granularity", "month")     # day | week | month | year
-    fmt = params.get("date_format") or None
+    date_col, value_col = params["date_col"], params.get("value_col")
+    period = params.get("granularity", "month")          # day | month | year
 
-    ts = F.to_timestamp(F.col(dcol).cast("string"), fmt) if fmt else F.to_timestamp(F.col(dcol))
-    d = df.withColumn("_ts", ts).where(F.col("_ts").isNotNull())
-    if params.get("value_expr") == "product" and params.get("value_col2"):
-        d = d.withColumn("_val", F.col(vcol).cast("double") * F.col(params["value_col2"]).cast("double"))
-    elif vcol:
-        d = d.withColumn("_val", F.col(vcol).cast("double"))
-    else:
-        d = d.withColumn("_val", F.lit(1.0))
-    d = d.withColumn("period", F.date_trunc(gran, "_ts"))
+    data = df.withColumn("date", F.to_timestamp(F.col(date_col))).where(F.col("date").isNotNull())
+    data = data.withColumn("period", F.date_trunc(period, "date"))
+    value = F.col(value_col).cast("double") if value_col else F.lit(1.0)
+    result = (data.groupBy("period").agg(F.count("*").alias("records"), F.sum(value).alias("total"),
+                                         F.avg(value).alias("average"))
+              .orderBy("period").toPandas())
+    if result.empty:
+        raise ValueError(f"No dates could be read from column '{date_col}'.")
+    result["period"] = result["period"].dt.strftime("%Y-%m-%d")
+    save_csv(result, ctx, f"total_per_{period}.csv")
 
-    agg = (d.groupBy("period").agg(F.count("*").alias("records"), F.sum("_val").alias("total"),
-                                   F.avg("_val").alias("average"), F.min("_val").alias("min"),
-                                   F.max("_val").alias("max"))
-           .orderBy("period").toPandas())
-    if agg.empty:
-        raise ValueError(f"No valid dates could be parsed from column '{dcol}'.")
-    agg["period"] = agg["period"].dt.strftime("%Y-%m-%d")
-    agg["growth_%"] = agg["total"].pct_change() * 100
-    agg["moving_avg_3"] = agg["total"].rolling(3, min_periods=1).mean()
-
-    value_name = "Value" if not vcol else (f"{vcol} × {params['value_col2']}"
-                                           if params.get("value_expr") == "product" and params.get("value_col2") else vcol)
-    charts = [{"type": "line", "title": f"Total {value_name} per {gran}",
-               "labels": list(agg["period"]),
-               "series": [{"name": "Total", "data": [_num(v, 2) for v in agg["total"]]},
-                          {"name": "3-period moving average", "data": [_num(v, 2) for v in agg["moving_avg_3"]]}]},
-              {"type": "bar", "title": f"Records per {gran}", "labels": list(agg["period"]),
-               "series": [{"name": "Records", "data": [int(v) for v in agg["records"]]}]}]
-    tables = [{"title": f"Aggregation per {gran}",
-               "columns": ["Period", "Records", "Total", "Average", "Min", "Max", "Growth %", "Moving avg (3)"],
-               "rows": _rows(agg[["period", "records", "total", "average", "min", "max", "growth_%", "moving_avg_3"]], 2)}]
-    _save_csv(agg, ctx, f"aggregation_per_{gran}.csv")
-
-    if gcol:
-        top = (d.groupBy(gcol).agg(F.sum("_val").alias("total")).orderBy(F.desc("total")).limit(5).toPandas())
-        groups = [g for g in top[gcol].tolist()]
-        by = (d.where(F.col(gcol).isin(groups)).groupBy("period", gcol).agg(F.sum("_val").alias("total"))
-              .toPandas())
-        by["period"] = by["period"].dt.strftime("%Y-%m-%d")
-        piv = by.pivot(index="period", columns=gcol, values="total").reindex(agg["period"]).fillna(0)
-        charts.append({"type": "line", "title": f"Top 5 '{gcol}' groups per {gran}",
-                       "labels": list(piv.index),
-                       "series": [{"name": str(g), "data": [_num(v, 2) for v in piv[g]]} for g in groups]})
-        tables.append({"title": f"Top 5 groups by total ({gcol})", "columns": [gcol, "Total"],
-                       "rows": [[str(r[gcol]), _num(r["total"], 2)] for _, r in top.iterrows()]})
-        _save_csv(piv.reset_index(), ctx, f"top_groups_per_{gran}.csv")
-
-    best = agg.loc[agg["total"].idxmax()]
+    best = result.loc[result["total"].idxmax()]
+    name = value_col or "records"
     return {
-        "summary": f"{len(agg)} {gran} periods from {agg['period'].iloc[0]} to {agg['period'].iloc[-1]}; "
-                   f"highest total in {best['period']} ({best['total']:,.2f}).",
-        "metrics": {"Periods": len(agg), "Records": int(agg["records"].sum()),
-                    "Grand total": _num(agg["total"].sum(), 2), "Peak period": best["period"],
-                    "Average per period": _num(agg["total"].mean(), 2)},
-        "tables": tables, "charts": charts,
+        "summary": f"{len(result)} {period}s from {result['period'].iloc[0]} to {result['period'].iloc[-1]}; "
+                   f"highest total of {name} in {best['period']}.",
+        "metrics": {"Periods": len(result), "Records": int(result["records"].sum()),
+                    "Grand total": rnd(result["total"].sum(), 2), "Best period": best["period"]},
+        "tables": [{"title": f"Total {name} per {period}", "columns": ["Period", "Records", "Total", "Average"],
+                    "rows": to_rows(result)}],
+        "charts": [{"type": "line", "title": f"Total {name} per {period}", "labels": list(result["period"]),
+                    "series": [{"name": "Total", "data": [rnd(v, 2) for v in result["total"]]}]}],
     }
 
 

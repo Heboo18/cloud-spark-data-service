@@ -74,26 +74,24 @@
 - Covertype: ملف داخل ملف مضغوط، ويضيف التطبيق أسماء الأعمدة.
 - Online Retail: ملف Excel. تحويله يأخذ بضع دقائق، فانتظري ولا تغلقي الصفحة.
 
-> إذا فشل رفع ملف كبير: ارفعيه داخل Databricks في **Catalog** ← `workspace` ← `default` ← Volumes ← `spark_service` ← مجلد `incoming` (زر **Upload to this volume**)، ثم من صفحة Datasets في التطبيق استخدمي **Import a large file from the volume**.
-
 ---
 
 ## الخطوة 6: الاستخدام (وهذا ما تعرضينه في الفيديو)
 
 1. **Datasets**: افتحي مجموعة البيانات، ثم **Run inspection**. تظهر الإحصاءات والقيم المفقودة والارتباطات.
-2. تبويب **Preparation**: اختاري مثلاً *Remove rows with missing values* و*Remove duplicate rows*. تظهر مجموعة بيانات جديدة اسمها `(prepared)`.
+2. تبويب **Preparation**: اختاري مثلاً *Fill them* و*Remove duplicate rows*. تظهر مجموعة بيانات جديدة اسمها `(prepared)`.
 3. **Run analysis**: اختاري البيانات، والمهمة، وعدد العُمّال (Parallel workers)، ثم **Submit job**.
 
 | المهمة | البيانات | الإعدادات |
 |---|---|---|
-| Classification | Covertype | Label = `Cover_Type`، والخصائص select all، والخوارزمية Random Forest |
-| Clustering | Covertype | أول 10 أعمدة (من Elevation إلى Horizontal_Distance_To_Fire_Points)، وk = 4، مع تفعيل compare k |
+| Classification | Covertype | Label = `Cover_Type`، والخصائص select all، وعدد الأشجار 20 |
+| Clustering | Covertype | أول 10 أعمدة (من Elevation إلى Horizontal_Distance_To_Fire_Points)، وk = 4 |
 | FP-Growth | Online Retail II | Transaction = `Invoice`، وItem = `Description`، وmin support = `0.02` |
-| Time aggregation | Online Retail II | Date = `InvoiceDate`، وValue = `Quantity` × `Price`، وGroup = `Country`، وMonth |
+| Time aggregation | Online Retail II | Date = `InvoiceDate`، وValue = `Quantity`، وPeriod = Month |
 
 4. **Jobs**: تابعي الحالة (Queued ثم Running ثم Completed أو Failed). في صفحة كل مهمة رابط **Databricks run** يفتح تفاصيل التنفيذ في Databricks.
 5. **قياس الأداء**: افتحي مهمة مكتملة، ثم **Run benchmark with these parameters** (أحجام 1 و2 و4 و8، و3 تكرارات). يكفي عمل ذلك لمهمتين، وأقترح Classification وClustering.
-6. **Performance**: هنا جدول التسريع والكفاءة والرسوم البيانية، وزر **Export CSV**.
+6. **Performance**: هنا جدول التسريع والكفاءة والرسوم البيانية.
 
 > النسخة المجانية لها حصة استخدام يومية. لو توقفت المهام برسالة عن الحصة (quota)، فأكملي في اليوم التالي، والبيانات لا تضيع.
 

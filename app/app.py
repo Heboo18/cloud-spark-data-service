@@ -24,12 +24,12 @@ app.config["MAX_CONTENT_LENGTH"] = int(os.environ.get("MAX_UPLOAD_MB", "1024")) 
 CLUSTER_SIZES = [1, 2, 4, 8]
 
 TASK_INFO = {
-    "inspect": ("Dataset inspection", "Size, rows, columns, types, missing/zero values, min/max, correlations"),
-    "prepare": ("Data preparation", "Missing values, duplicates, scaling, column removal"),
-    "classification": ("Classification (supervised)", "Random Forest or Logistic Regression"),
-    "clustering": ("Clustering (unsupervised)", "K-Means with silhouette evaluation"),
-    "fpgrowth": ("Association rules", "FP-Growth frequent itemsets and rules"),
-    "time_aggregation": ("Time-based aggregation", "Totals and trends per day/week/month/year"),
+    "inspect": ("Dataset inspection", "Rows, columns, types, missing values, distinct, min, max, mean"),
+    "prepare": ("Data preparation", "Missing values and duplicate rows"),
+    "classification": ("Classification", "Random Forest"),
+    "clustering": ("Clustering", "K-Means"),
+    "fpgrowth": ("Association rules", "FP-Growth"),
+    "time_aggregation": ("Time-based aggregation", "Totals per day, month or year"),
 }
 ANALYTICS = ["classification", "clustering", "fpgrowth", "time_aggregation"]
 PROCESSING = {}   # uploads being converted/stored in the background: key -> status dict
@@ -114,35 +114,15 @@ def datasets():
         f.save(tmp)
         if uploads.ext_of(name) not in uploads.ALLOWED:
             os.remove(tmp)
-            flash(f"Unsupported file type '{name}'. Use CSV, JSON, Parquet, TXT, PDF, XLSX, ZIP or GZ.", "danger")
+            flash(f"Unsupported file type '{name}'. Use CSV, JSON, Parquet, ZIP or Excel.", "danger")
             return redirect(url_for("datasets"))
         register_in_background(tmp, name, request.form.get("name") or None, "upload")
         flash(f"'{name}' received. It is being converted and stored in the cloud volume — "
               "it appears in the list below when ready (large files can take a few minutes).", "success")
         return redirect(url_for("datasets"))
-    try:
-        incoming = store.volume.incoming()
-    except Exception:
-        incoming = []
     recent = sorted(PROCESSING.values(), key=lambda p: p["started"], reverse=True)[:5]
-    return render_template("datasets.html", datasets=store.list_datasets(), incoming=incoming,
+    return render_template("datasets.html", datasets=store.list_datasets(),
                            processing=recent, busy=any(p["status"] == "processing" for p in recent))
-
-
-@app.route("/datasets/import", methods=["POST"])
-def dataset_import():
-    """Register a (large) file that was uploaded directly into the volume folder 'incoming/'."""
-    rel = request.form.get("rel", "")
-    if not rel.startswith("incoming/"):
-        abort(400)
-    try:
-        local = store.volume.download_file(rel, force=True)
-    except Exception as e:
-        flash(f"Import failed: {e}", "danger")
-        return redirect(url_for("datasets"))
-    register_in_background(local, os.path.basename(rel), request.form.get("name") or None, "volume upload")
-    flash(f"Importing '{rel}' — it appears in the list when ready.", "success")
-    return redirect(url_for("datasets"))
 
 
 @app.route("/datasets/<ds_id>")
@@ -201,33 +181,22 @@ def analyze():
 
 
 def collect_params(task, f):
-    lst = lambda k: [v for v in f.getlist(k) if v]  # noqa: E731
-    p = {}
-    if f.get("replicate") and f.get("replicate") != "1":
-        p["replicate"] = int(f.get("replicate"))
+    """Read the parameters of a task from the submitted form."""
     if task == "prepare":
-        p.update(drop_columns=lst("drop_columns"), missing=f.get("missing", "none"),
-                 dedup=bool(f.get("dedup")), scale=f.get("scale", "none"),
-                 scale_exclude=lst("scale_exclude"))
-    elif task == "classification":
-        p.update(label_col=f.get("label_col"), feature_cols=lst("feature_cols"),
-                 algorithm=f.get("algorithm", "random_forest"), test_ratio=float(f.get("test_ratio") or 0.2),
-                 num_trees=int(f.get("num_trees") or 30), max_depth=int(f.get("max_depth") or 10))
-    elif task == "clustering":
-        p.update(feature_cols=lst("km_feature_cols"), k=int(f.get("k") or 4),
-                 evaluate_k=bool(f.get("evaluate_k")))
-    elif task == "fpgrowth":
-        p.update(transaction_col=f.get("transaction_col"), item_col=f.get("item_col"),
-                 items_col=f.get("items_col") or None, separator=f.get("separator") or ",",
-                 min_support=float(f.get("min_support") or 0.02),
-                 min_confidence=float(f.get("min_confidence") or 0.3))
-    elif task == "time_aggregation":
-        p.update(date_col=f.get("date_col"), value_col=f.get("value_col") or None,
-                 value_col2=f.get("value_col2") or None,
-                 value_expr="product" if f.get("value_col2") else None,
-                 group_col=f.get("group_col") or None, granularity=f.get("granularity", "month"),
-                 date_format=f.get("date_format") or None)
-    return p
+        return {"missing": f.get("missing", "none"), "dedup": bool(f.get("dedup"))}
+    if task == "classification":
+        return {"label_col": f.get("label_col"), "feature_cols": f.getlist("feature_cols"),
+                "num_trees": int(f.get("num_trees") or 20)}
+    if task == "clustering":
+        return {"feature_cols": f.getlist("km_feature_cols"), "k": int(f.get("k") or 4)}
+    if task == "fpgrowth":
+        return {"transaction_col": f.get("transaction_col"), "item_col": f.get("item_col"),
+                "min_support": float(f.get("min_support") or 0.02),
+                "min_confidence": float(f.get("min_confidence") or 0.3)}
+    if task == "time_aggregation":
+        return {"date_col": f.get("date_col"), "value_col": f.get("value_col") or None,
+                "granularity": f.get("granularity", "month")}
+    return {}
 
 
 @app.route("/datasets/<ds_id>/inspect", methods=["POST"])
@@ -242,7 +211,7 @@ def dataset_inspect(ds_id):
 def dataset_prepare(ds_id):
     store.get_dataset(ds_id) or abort(404)
     params = collect_params("prepare", request.form)
-    if not (params["drop_columns"] or params["missing"] != "none" or params["dedup"] or params["scale"] != "none"):
+    if params["missing"] == "none" and not params["dedup"]:
         flash("Choose at least one preparation operation.", "warning")
         return redirect(url_for("dataset", ds_id=ds_id))
     job = runner.submit("prepare", ds_id, params, int(request.form.get("cluster_size", 2)))
@@ -311,9 +280,6 @@ def job_benchmark(job_id):
     sizes = sorted({int(s) for s in request.form.getlist("sizes")} | {1})
     repeats = max(1, min(5, int(request.form.get("repeats", 3))))
     params = dict(j.get("params", {}))
-    rep = int(request.form.get("replicate") or params.get("replicate", 1))
-    if rep > 1:
-        params["replicate"] = rep
     b = {"id": store.new_id("bench"), "type": j["type"], "dataset_id": j["dataset_id"],
          "dataset_name": j.get("dataset_name"), "params": params, "sizes": sizes, "repeats": repeats,
          "base_job": job_id, "created": store.now_iso(), "job_ids": [],

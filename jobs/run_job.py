@@ -47,7 +47,7 @@ def main(job_id, root):
     result = {"job_id": job_id, "status": "Failed"}
     t0 = time.perf_counter()
     try:
-        df = load_dataset(spark, dataset, root, replicate=params.get("replicate", 1), partitions=n)
+        df = load_dataset(spark, dataset, root, partitions=n)
         ctx = Ctx(job, dataset, out_dir, root)
         res = TASKS[job["type"]](spark, df, params, ctx)
         res["files"] = ctx.files

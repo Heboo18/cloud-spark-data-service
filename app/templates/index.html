@@ -15,9 +15,9 @@
 </div>
 <div class="row g-3 mb-4">
   {% for step, icon, title, text, link in [
-     (1,'cloud-upload','Upload a dataset','CSV, JSON, Parquet (TXT, PDF, XLSX are converted).', url_for('datasets')),
-     (2,'clipboard-data','Inspect & prepare','Statistics, missing values, duplicates, scaling.', url_for('datasets')),
-     (3,'cpu','Run analytics','Classification, K-Means, FP-Growth, time aggregation with 1–8 parallel workers.', url_for('analyze')),
+     (1,'cloud-upload','Upload a dataset','CSV, JSON or Parquet.', url_for('datasets')),
+     (2,'clipboard-data','Inspect & prepare','Data measures, missing values, duplicates.', url_for('datasets')),
+     (3,'cpu','Run analytics','Classification, K-Means, FP-Growth, time aggregation.', url_for('analyze')),
      (4,'graph-up','Evaluate performance','Repeat runs with 1, 2, 4, 8 workers; speedup and efficiency.', url_for('performance'))] %}
   <div class="col-md-3"><a class="text-decoration-none text-reset" href="{{ link }}"><div class="card h-100"><div class="card-body">
     <div class="text-primary fs-3"><i class="bi bi-{{ icon }}"></i></div><h6>{{ step }}. {{ title }}</h6><div class="small text-muted">{{ text }}</div></div></div></a></div>

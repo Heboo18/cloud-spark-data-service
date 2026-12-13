@@ -11,7 +11,7 @@ import store
 from common import clean_names, path
 
 SPARK_FORMATS = {"csv": "csv", "json": "json", "jsonl": "json", "parquet": "parquet"}
-CONVERTIBLE = {"txt", "pdf", "xlsx", "xls", "data"}
+CONVERTIBLE = {"xlsx", "xls", "data"}
 ALLOWED = set(SPARK_FORMATS) | CONVERTIBLE | {"zip", "gz"}
 
 # Column names of the UCI Covertype file (covtype.data has no header row)
@@ -62,25 +62,6 @@ def sniff_columns(file_path, fmt):
     return [{"name": n, "type": _pandas_type(sample[c].dtype)} for n, c in zip(names, sample.columns)]
 
 
-def _text_to_csv(src, dst):
-    rows = []
-    with open(src, "r", encoding="utf-8", errors="replace") as f:
-        for i, line in enumerate(f, 1):
-            if line.strip():
-                rows.append({"line_no": i, "text": line.strip()})
-    pd.DataFrame(rows).to_csv(dst, index=False)
-
-
-def _pdf_to_csv(src, dst):
-    from pypdf import PdfReader
-    rows = []
-    for p, page in enumerate(PdfReader(src).pages, 1):
-        for i, line in enumerate((page.extract_text() or "").splitlines(), 1):
-            if line.strip():
-                rows.append({"page": p, "line_no": i, "text": line.strip()})
-    pd.DataFrame(rows).to_csv(dst, index=False)
-
-
 def _data_to_csv(src, dst, original_name=""):
     """Headerless comma-separated .data files (UCI style)."""
     df = pd.read_csv(src, header=None, low_memory=False)
@@ -101,7 +82,7 @@ def register_file(src_path, original_name, display_name=None, source="upload", m
     """Store a local file as a new dataset (converting it if necessary)."""
     ext = ext_of(original_name)
     if ext not in ALLOWED:
-        raise ValueError(f"Unsupported file type '.{ext}'. Use CSV, JSON, Parquet, TXT, PDF, XLSX or ZIP.")
+        raise ValueError(f"Unsupported file type '.{ext}'. Use CSV, JSON, Parquet, ZIP or Excel.")
     ds_id = store.new_id("ds")
     folder = path("datasets", ds_id)
     os.makedirs(folder, exist_ok=True)
@@ -143,7 +124,7 @@ def _finish(ds_id, folder, src_path, original_name, display_name, source, move=T
         if ext == "data":
             _data_to_csv(src_path, dst, original_name)
         else:
-            {"txt": _text_to_csv, "pdf": _pdf_to_csv, "xlsx": _excel_to_csv, "xls": _excel_to_csv}[ext](src_path, dst)
+            _excel_to_csv(src_path, dst)
         if move or src_path.startswith(folder):
             os.remove(src_path)
         fmt, rel, converted_from = "csv", os.path.join("datasets", ds_id, "data.csv"), ext
