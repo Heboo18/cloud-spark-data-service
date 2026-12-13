@@ -10,7 +10,7 @@
       <td>{{ TASK_INFO[j.type][0] }}</td>
       {% if show_dataset %}<td>{{ j.dataset_name }}</td>{% endif %}
       <td>{{ j.cluster_size }}</td>
-      <td>{{ status_badge(j.status) }}{% if j.error %} <i class="bi bi-exclamation-triangle text-danger" title="{{ j.error }}"></i>{% endif %}</td>
+      <td>{{ status_badge(j.status) }}{% if j.error %} {% endif %}</td>
       <td class="small">{{ j.created|dt }}</td><td class="small">{{ j.started|dt }}</td><td class="small">{{ j.ended|dt }}</td>
       <td class="text-end">{{ j.duration|num }}</td><td class="text-end">{{ j.spark_seconds|num }}</td>
     </tr>

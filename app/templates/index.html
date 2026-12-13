@@ -3,7 +3,7 @@
 <div class="d-flex justify-content-between align-items-center mb-3">
   <div><h3 class="mb-0">Cloud-Based Parallel Data Processing Service</h3>
   <div class="text-muted">Upload datasets, prepare them and run distributed analytics with Apache Spark on Databricks serverless compute.</div></div>
-  <a class="btn btn-primary" href="{{ url_for('analyze') }}"><i class="bi bi-play-fill"></i> Run analysis</a>
+  <a class="btn btn-primary" href="{{ url_for('analyze') }}">Run analysis</a>
 </div>
 <div class="row g-3 mb-4">
   <div class="col-md-3"><div class="card metric"><div class="card-body"><div class="label">Spark platform</div>
@@ -12,16 +12,6 @@
   <div class="col-md-3"><div class="card metric"><div class="card-body"><div class="label">Datasets</div><div class="value">{{ datasets|length }}</div><div class="small text-muted">stored in a Unity Catalog volume</div></div></div></div>
   <div class="col-md-3"><div class="card metric"><div class="card-body"><div class="label">Jobs completed</div><div class="value">{{ counts.Completed }}</div><div class="small text-muted">{{ counts.Failed }} failed</div></div></div></div>
   <div class="col-md-3"><div class="card metric"><div class="card-body"><div class="label">Queue</div><div class="value">{{ counts.Running }} running</div><div class="small text-muted">{{ counts.Queued }} queued</div></div></div></div>
-</div>
-<div class="row g-3 mb-4">
-  {% for step, icon, title, text, link in [
-     (1,'cloud-upload','Upload a dataset','CSV, JSON or Parquet.', url_for('datasets')),
-     (2,'clipboard-data','Inspect & prepare','Data measures, missing values, duplicates.', url_for('datasets')),
-     (3,'cpu','Run analytics','Classification, K-Means, FP-Growth, time aggregation.', url_for('analyze')),
-     (4,'graph-up','Evaluate performance','Repeat runs with 1, 2, 4, 8 workers; speedup and efficiency.', url_for('performance'))] %}
-  <div class="col-md-3"><a class="text-decoration-none text-reset" href="{{ link }}"><div class="card h-100"><div class="card-body">
-    <div class="text-primary fs-3"><i class="bi bi-{{ icon }}"></i></div><h6>{{ step }}. {{ title }}</h6><div class="small text-muted">{{ text }}</div></div></div></a></div>
-  {% endfor %}
 </div>
 <div class="card"><div class="card-body">
   <div class="d-flex justify-content-between"><h5>Recent jobs</h5><a href="{{ url_for('jobs') }}">All jobs →</a></div>
