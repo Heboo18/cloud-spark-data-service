@@ -114,7 +114,7 @@ def datasets():
         f.save(tmp)
         if uploads.ext_of(name) not in uploads.ALLOWED:
             os.remove(tmp)
-            flash(f"Unsupported file type '{name}'. Use CSV, JSON, Parquet, ZIP or Excel.", "danger")
+            flash(f"Unsupported file type '{name}'. Use CSV, JSON, Parquet, TXT, PDF, ZIP or Excel.", "danger")
             return redirect(url_for("datasets"))
         register_in_background(tmp, name, request.form.get("name") or None, "upload")
         flash(f"'{name}' received. It is being converted and stored in the cloud volume — "

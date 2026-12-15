@@ -11,7 +11,7 @@ import store
 from common import clean_names, path
 
 SPARK_FORMATS = {"csv": "csv", "json": "json", "jsonl": "json", "parquet": "parquet"}
-CONVERTIBLE = {"xlsx", "xls", "data"}
+CONVERTIBLE = {"xlsx", "xls", "data", "txt", "pdf"}
 ALLOWED = set(SPARK_FORMATS) | CONVERTIBLE | {"zip", "gz"}
 
 # Column names of the UCI Covertype file (covtype.data has no header row)
@@ -62,6 +62,27 @@ def sniff_columns(file_path, fmt):
     return [{"name": n, "type": _pandas_type(sample[c].dtype)} for n, c in zip(names, sample.columns)]
 
 
+def _text_to_csv(src, dst):
+    """Text file -> one row per non-empty line (columns: line_no, text)."""
+    rows = []
+    with open(src, "r", encoding="utf-8", errors="replace") as f:
+        for i, line in enumerate(f, 1):
+            if line.strip():
+                rows.append({"line_no": i, "text": line.strip()})
+    pd.DataFrame(rows, columns=["line_no", "text"]).to_csv(dst, index=False)
+
+
+def _pdf_to_csv(src, dst):
+    """PDF file -> one row per non-empty line of text (columns: page, line_no, text)."""
+    from pypdf import PdfReader
+    rows = []
+    for p, page in enumerate(PdfReader(src).pages, 1):
+        for i, line in enumerate((page.extract_text() or "").splitlines(), 1):
+            if line.strip():
+                rows.append({"page": p, "line_no": i, "text": line.strip()})
+    pd.DataFrame(rows, columns=["page", "line_no", "text"]).to_csv(dst, index=False)
+
+
 def _data_to_csv(src, dst, original_name=""):
     """Headerless comma-separated .data files (UCI style)."""
     df = pd.read_csv(src, header=None, low_memory=False)
@@ -82,7 +103,7 @@ def register_file(src_path, original_name, display_name=None, source="upload", m
     """Store a local file as a new dataset (converting it if necessary)."""
     ext = ext_of(original_name)
     if ext not in ALLOWED:
-        raise ValueError(f"Unsupported file type '.{ext}'. Use CSV, JSON, Parquet, ZIP or Excel.")
+        raise ValueError(f"Unsupported file type '.{ext}'. Use CSV, JSON, Parquet, TXT, PDF, ZIP or Excel.")
     ds_id = store.new_id("ds")
     folder = path("datasets", ds_id)
     os.makedirs(folder, exist_ok=True)
@@ -123,6 +144,10 @@ def _finish(ds_id, folder, src_path, original_name, display_name, source, move=T
         dst = os.path.join(folder, "data.csv")
         if ext == "data":
             _data_to_csv(src_path, dst, original_name)
+        elif ext == "txt":
+            _text_to_csv(src_path, dst)
+        elif ext == "pdf":
+            _pdf_to_csv(src_path, dst)
         else:
             _excel_to_csv(src_path, dst)
         if move or src_path.startswith(folder):

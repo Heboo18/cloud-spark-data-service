@@ -4,8 +4,8 @@
 <div class="card mb-4"><div class="card-body">
   <h6>Upload a dataset</h6>
   <form method="post" enctype="multipart/form-data" class="row g-2 align-items-end">
-    <div class="col-md-5"><label class="form-label small">File (CSV, JSON or Parquet; ZIP and Excel files are converted to CSV)</label>
-      <input class="form-control" type="file" name="file" required accept=".csv,.json,.jsonl,.parquet,.xlsx,.xls,.zip,.gz"></div>
+    <div class="col-md-5"><label class="form-label small">File (CSV, JSON or Parquet; TXT, PDF, ZIP and Excel files are converted to CSV)</label>
+      <input class="form-control" type="file" name="file" required accept=".csv,.json,.jsonl,.parquet,.txt,.pdf,.xlsx,.xls,.zip,.gz"></div>
     <div class="col-md-4"><label class="form-label small">Display name (optional)</label><input class="form-control" name="name" placeholder="e.g. Covertype"></div>
     <div class="col-md-3"><button class="btn btn-primary w-100" onclick="this.innerHTML='Uploading…'">Upload</button></div>
   </form>
