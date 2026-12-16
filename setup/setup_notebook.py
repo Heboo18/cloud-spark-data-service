@@ -43,10 +43,11 @@ print("Volume ready:", VOLUME_ROOT, os.listdir(VOLUME_ROOT))
 
 # 2) The Spark runner job (serverless, one run at a time, extra runs wait in the queue)
 def environment():
+    # Environment version 4 or newer is needed for Spark ML (pyspark.ml) on serverless compute
     try:
-        return compute.Environment(environment_version="2")
+        return compute.Environment(environment_version="4")
     except TypeError:
-        return compute.Environment(client="2")
+        return compute.Environment(client="4")
 
 settings = dict(
     name=JOB_NAME,

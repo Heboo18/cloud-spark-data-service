@@ -24,7 +24,7 @@ Course: Cloud and Distributed Systems (SICT 4313) — Instructor: Dr. Rebhi S. B
 | Cloud storage and job execution | Every dataset is stored in `/Volumes/workspace/default/spark_service`. Each operation is submitted through the Databricks Jobs API to the job `spark-data-service-runner`, which reads the dataset from the volume with Spark and writes the outputs back to it. |
 | Job monitoring and history | Queued → Running → Completed / Failed, with submit, start and end times, duration, Spark processing time, error messages, the Databricks run link and the run log. |
 | Data preparation | Spark computes rows, columns, data types, missing values and percentages, distinct values, min / max / mean and duplicate rows (saved as CSV). Operations: remove or fill missing values, remove duplicate rows. The result is saved as a new Parquet dataset. |
-| 4 analytics tasks (Spark MLlib) | **Classification** (Random Forest), **Clustering** (K-Means), **FP-Growth** association rules, **Time-based aggregation** (totals per day / month / year). |
+| 4 analytics tasks (Spark MLlib) | **Classification** (Random Forest), **Clustering** (K-Means), **association rules** (frequent items and pairs, Apriori idea with Spark DataFrames), **Time-based aggregation** (totals per day / month / year). |
 | Performance evaluation | One click re-runs a job with 1, 2, 4 and 8 parallel workers, 3 times each; the app computes average time, speedup (T1/Tn) and efficiency (speedup/n), and draws charts. |
 
 ### Parallel workers on Databricks Free Edition
@@ -69,7 +69,7 @@ Step-by-step guide (Arabic): [DATABRICKS_AR.md](DATABRICKS_AR.md).
 ## Datasets
 
 * **Covertype** — UCI Machine Learning Repository, 581,012 rows, 54 features, 7 classes (classification, clustering).
-* **Online Retail II** — UCI Machine Learning Repository, about 1.07 million invoice lines, 2009–2011 (FP-Growth, time aggregation).
+* **Online Retail II** — UCI Machine Learning Repository, about 1.07 million invoice lines, 2009–2011 (association rules, time aggregation).
 
 ## Links
 

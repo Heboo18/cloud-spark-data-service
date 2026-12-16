@@ -16,7 +16,6 @@ from pyspark.ml.classification import RandomForestClassifier
 from pyspark.ml.clustering import KMeans
 from pyspark.ml.evaluation import ClusteringEvaluator, MulticlassClassificationEvaluator
 from pyspark.ml.feature import StandardScaler, StringIndexer, VectorAssembler
-from pyspark.ml.fpm import FPGrowth
 from pyspark.sql import functions as F
 from pyspark.sql import types as T
 
@@ -44,7 +43,7 @@ def to_rows(pdf):
         row = []
         for v in record:
             if hasattr(v, "__len__") and not isinstance(v, str):
-                v = ", ".join(map(str, v))          # lists (e.g. FP-Growth items)
+                v = ", ".join(map(str, v))          # lists of items
             elif isinstance(v, float):
                 v = None if pd.isna(v) else round(v, 4)
             elif v is not None and not isinstance(v, (int, str)):
@@ -262,37 +261,62 @@ def clustering(spark, df, params, ctx):
 
 
 # ----------------------------------------------------------------------------
-# 5) Association rules with FP-Growth
+# 5) Frequent itemsets and association rules (Apriori idea, Spark DataFrames)
+#    Items that are often bought together, e.g. "if A then B".
 # ----------------------------------------------------------------------------
-def fpgrowth(spark, df, params, ctx):
+def association_rules(spark, df, params, ctx):
     transaction, item = params["transaction_col"], params["item_col"]
     min_support = float(params.get("min_support", 0.02))
     min_confidence = float(params.get("min_confidence", 0.3))
 
-    # one basket (list of distinct items) per transaction
-    baskets = (df.select(F.col(transaction).cast("string").alias("t"), F.trim(F.col(item).cast("string")).alias("i"))
-               .dropna().where(F.col("i") != "")
-               .groupBy("t").agg(F.collect_set("i").alias("items")))
-    n_baskets = baskets.count()
+    # one row per (transaction, item), without repetitions
+    pairs_input = (df.select(F.col(transaction).cast("string").alias("t"),
+                             F.trim(F.col(item).cast("string")).alias("item"))
+                   .dropna().where(F.col("item") != "").dropDuplicates())
+    n_transactions = pairs_input.select("t").distinct().count()
+    min_count = min_support * n_transactions
 
-    model = FPGrowth(itemsCol="items", minSupport=min_support, minConfidence=min_confidence).fit(baskets)
-    itemsets = model.freqItemsets.orderBy(F.desc("freq")).limit(20).toPandas()
-    rules = model.associationRules.orderBy(F.desc("confidence")).limit(20).toPandas()
-    save_csv(itemsets, ctx, "frequent_itemsets.csv")
-    save_csv(rules, ctx, "association_rules.csv")
+    # Step 1: frequent single items  (support = transactions with the item / all transactions)
+    item_counts = pairs_input.groupBy("item").count().where(F.col("count") >= min_count)
+    frequent = pairs_input.join(item_counts.select("item"), "item")
 
-    singles = itemsets[itemsets["items"].map(len) == 1].head(10)
+    # Step 2: frequent pairs of items bought in the same transaction
+    a, b = frequent.alias("a"), frequent.alias("b")
+    pair_counts = (a.join(b, (F.col("a.t") == F.col("b.t")) & (F.col("a.item") < F.col("b.item")))
+                   .groupBy(F.col("a.item").alias("item_a"), F.col("b.item").alias("item_b")).count()
+                   .where(F.col("count") >= min_count))
+
+    # Step 3: rules A -> B and B -> A with confidence and lift
+    counts = item_counts.select(F.col("item"), F.col("count").alias("item_count"))
+    def rules_from(left, right):
+        return (pair_counts.select(F.col(left).alias("if_item"), F.col(right).alias("then_item"), "count")
+                .join(counts.withColumnRenamed("item", "if_item").withColumnRenamed("item_count", "if_count"), "if_item")
+                .join(counts.withColumnRenamed("item", "then_item").withColumnRenamed("item_count", "then_count"), "then_item"))
+    rules = rules_from("item_a", "item_b").unionByName(rules_from("item_b", "item_a"))
+    rules = (rules.withColumn("confidence", F.col("count") / F.col("if_count"))
+             .withColumn("lift", F.col("confidence") / (F.col("then_count") / F.lit(n_transactions)))
+             .where(F.col("confidence") >= min_confidence))
+
+    top_items = item_counts.orderBy(F.desc("count")).limit(10).toPandas()
+    top_pairs = pair_counts.orderBy(F.desc("count")).limit(20).toPandas()
+    top_rules = (rules.orderBy(F.desc("confidence")).limit(20)
+                 .select("if_item", "then_item", "confidence", "lift").toPandas())
+    for t in (top_items, top_pairs):
+        t["support"] = t["count"] / n_transactions
+    save_csv(top_pairs, ctx, "frequent_pairs.csv")
+    save_csv(top_rules, ctx, "association_rules.csv")
+
     return {
-        "summary": f"FP-Growth on {n_baskets:,} transactions: showing the 20 most frequent itemsets and rules.",
-        "metrics": {"Transactions": n_baskets, "Min support": min_support, "Min confidence": min_confidence,
-                    "Rules found": len(rules)},
-        "tables": [{"title": "Most frequent itemsets", "columns": ["Items", "Frequency"],
-                    "rows": to_rows(itemsets[["items", "freq"]])},
-                   {"title": "Association rules", "columns": ["If", "Then", "Confidence", "Lift"],
-                    "rows": to_rows(rules[["antecedent", "consequent", "confidence", "lift"]])}],
-        "charts": [{"type": "bar", "title": "Most frequent items",
-                    "labels": [", ".join(x) for x in singles["items"]],
-                    "series": [{"name": "Frequency", "data": [int(f) for f in singles["freq"]]}]}],
+        "summary": f"{n_transactions:,} transactions analysed: {len(top_rules)} rules shown "
+                   f"(min support {min_support}, min confidence {min_confidence}).",
+        "metrics": {"Transactions": n_transactions, "Frequent items": item_counts.count(),
+                    "Frequent pairs": pair_counts.count(), "Rules": rules.count()},
+        "tables": [{"title": "Items most often bought together", "columns": ["Item A", "Item B", "Transactions", "Support"],
+                    "rows": to_rows(top_pairs[["item_a", "item_b", "count", "support"]])},
+                   {"title": "Association rules (if A is bought, B is also bought)", "columns": ["If", "Then", "Confidence", "Lift"],
+                    "rows": to_rows(top_rules)}],
+        "charts": [{"type": "bar", "title": "Most frequent items", "labels": list(top_items["item"]),
+                    "series": [{"name": "Transactions", "data": [int(c) for c in top_items["count"]]}]}],
     }
 
 
@@ -333,6 +357,6 @@ TASKS = {
     "prepare": prepare,
     "classification": classification,
     "clustering": clustering,
-    "fpgrowth": fpgrowth,
+    "fpgrowth": association_rules,
     "time_aggregation": time_aggregation,
 }

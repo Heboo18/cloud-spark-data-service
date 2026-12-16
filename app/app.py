@@ -28,7 +28,7 @@ TASK_INFO = {
     "prepare": ("Data preparation", "Missing values and duplicate rows"),
     "classification": ("Classification", "Random Forest"),
     "clustering": ("Clustering", "K-Means"),
-    "fpgrowth": ("Association rules", "FP-Growth"),
+    "fpgrowth": ("Association rules", "frequent itemsets"),
     "time_aggregation": ("Time-based aggregation", "Totals per day, month or year"),
 }
 ANALYTICS = ["classification", "clustering", "fpgrowth", "time_aggregation"]
