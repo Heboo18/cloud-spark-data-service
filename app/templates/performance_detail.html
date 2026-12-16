@@ -3,7 +3,7 @@
 <div class="d-flex justify-content-between align-items-start mb-3">
   <div><h3 class="mb-0">{{ b.label }}</h3><div class="text-muted small">{{ TASK_INFO[b.type][0] }} · dataset {{ b.dataset_name }} · sizes {{ b.sizes }} · {{ b.repeats }} repeats</div></div>
   <div class="d-flex gap-2"><a class="btn btn-outline-secondary btn-sm" href="{{ url_for('performance_csv', bid=b.id) }}">Export CSV</a>
-  <form method="post" action="{{ url_for('performance_delete', bid=b.id) }}" onsubmit="return confirm('Delete this benchmark summary?')"><button class="btn btn-outline-danger btn-sm"></button></form></div>
+  <form method="post" action="{{ url_for('performance_delete', bid=b.id) }}" onsubmit="return confirm('Delete this benchmark summary?')"><button class="btn btn-outline-danger btn-sm">Delete</button></form></div>
 </div>
 {% if s.done < s.total %}<div class="alert alert-info"><span class="spinner-border spinner-border-sm"></span> {{ s.done }} of {{ s.total }} runs finished. This page refreshes automatically.</div>{% endif %}
 <div class="card mb-4"><div class="card-body"><h6>Results</h6>

@@ -7,7 +7,7 @@
   <div class="d-flex gap-2">
     <a class="btn btn-outline-secondary" href="{{ url_for('dataset_download', ds_id=ds.id) }}">Download</a>
     <a class="btn btn-primary" href="{{ url_for('analyze', dataset=ds.id) }}">Analyze</a>
-    <form method="post" action="{{ url_for('dataset_delete', ds_id=ds.id) }}" onsubmit="return confirm('Delete this dataset?')"><button class="btn btn-outline-danger"></button></form>
+    <form method="post" action="{{ url_for('dataset_delete', ds_id=ds.id) }}" onsubmit="return confirm('Delete this dataset?')"><button class="btn btn-outline-danger">Delete</button></form>
   </div>
 </div>
 
