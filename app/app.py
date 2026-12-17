@@ -66,7 +66,8 @@ def fmt_num(v, nd=2):
     if isinstance(v, int):
         return f"{v:,}"
     if isinstance(v, float):
-        return f"{v:,.{nd}f}"
+        text = f"{v:,.{nd}f}"
+        return text.rstrip("0").rstrip(".") if "." in text else text   # 1,859.0000 -> 1,859 ; 75.1700 -> 75.17
     return v
 
 
