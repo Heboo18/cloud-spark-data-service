@@ -46,6 +46,9 @@ def to_rows(pdf):
                 v = ", ".join(map(str, v))          # lists of items
             elif isinstance(v, float):
                 v = None if pd.isna(v) else round(v, 4)
+            elif hasattr(v, "item") and not hasattr(v, "__len__"):
+                v = v.item()                                # numpy number -> Python number
+                v = round(v, 4) if isinstance(v, float) else v
             elif v is not None and not isinstance(v, (int, str)):
                 v = str(v)
             row.append(v)
@@ -336,6 +339,9 @@ def time_aggregation(spark, df, params, ctx):
     if result.empty:
         raise ValueError(f"No dates could be read from column '{date_col}'.")
     result["period"] = result["period"].dt.strftime("%Y-%m-%d")
+    if (result["total"] % 1 == 0).all():                  # whole numbers (e.g. quantities) without decimals
+        result["total"] = result["total"].astype(int)
+    result["average"] = result["average"].round(2)
     save_csv(result, ctx, f"total_per_{period}.csv")
 
     best = result.loc[result["total"].idxmax()]
@@ -344,7 +350,7 @@ def time_aggregation(spark, df, params, ctx):
         "summary": f"{len(result)} {period}s from {result['period'].iloc[0]} to {result['period'].iloc[-1]}; "
                    f"highest total of {name} in {best['period']}.",
         "metrics": {"Periods": len(result), "Records": int(result["records"].sum()),
-                    "Grand total": rnd(result["total"].sum(), 2), "Best period": best["period"]},
+                    "Grand total": int(result["total"].sum()) if result["total"].dtype.kind == "i" else rnd(result["total"].sum(), 2), "Best period": best["period"]},
         "tables": [{"title": f"Total {name} per {period}", "columns": ["Period", "Records", "Total", "Average"],
                     "rows": to_rows(result)}],
         "charts": [{"type": "line", "title": f"Total {name} per {period}", "labels": list(result["period"]),
